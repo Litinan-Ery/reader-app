@@ -387,6 +387,7 @@ struct SunsetProgressBar: View {
                         radius: 4
                     )
                     .offset(x: x - 3.5, y: -2)
+                    .opacity(progress > 0 ? (dimmed ? 0.55 : 1) : 0)
             }
         }
         .frame(height: 9)

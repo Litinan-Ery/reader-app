@@ -1401,8 +1401,7 @@ struct ReaderView: View {
                 .foregroundStyle(ReaderTheme.dim)
             Spacer()
             if isErrorState {
-                Text("已停在完整句末，可重试或关闭")
-                    .foregroundStyle(ReaderTheme.pink)
+                EmptyView()
             } else if isCompleted {
                 Text("朗读完成 ✓")
                     .foregroundStyle(ReaderTheme.green)
@@ -1425,6 +1424,8 @@ struct ReaderView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(Color(red: 1, green: 211/255, blue: 218/255))
                 .lineLimit(2)
+                .frame(width: 260, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -1438,9 +1439,10 @@ struct ReaderView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(ReaderTheme.pink.opacity(0.45), lineWidth: 1))
         .shadow(color: .black.opacity(0.4), radius: 12)
-        .frame(maxWidth: 320)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .padding(12)
+        .padding(.trailing, 10)
+        .padding(.bottom, 9)
+        .allowsHitTesting(false)
     }
 }
 
