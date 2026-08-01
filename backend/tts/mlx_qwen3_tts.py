@@ -16,7 +16,7 @@ from ..config import MLX_TTS_MODEL_PATH
 # ---------------------------------------------------------------------------
 # Default HuggingFace model for mlx-audio Qwen3-TTS (0.6B, 24kHz)
 # ---------------------------------------------------------------------------
-_HF_QWEN3_TTS_REPO = "mlx-community/Qwen3-TTS-12Hz-0.6B-mlx"
+_HF_QWEN3_TTS_REPO = "mlx-community/Qwen3-TTS-12Hz-0.6B"
 
 
 class MLXQwen3TTSEngine(TTSEngineBase):
