@@ -157,7 +157,7 @@ struct ThemeButton: View {
             .frame(maxWidth: kind == .sunset ? .infinity : nil)
             .frame(minWidth: kind == .icon ? 30 : minWidth, minHeight: 30)
             .padding(.horizontal, kind == .icon ? 0 : 10)
-            .background(background)
+            .background(backgroundView)
             .overlay(
                 Group {
                     if drawsBorder {
@@ -172,18 +172,36 @@ struct ThemeButton: View {
         .buttonStyle(PlainButtonStyle())
         .onHover { hover = $0 }
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.35 : 1)
+        .opacity(isDisabled ? (kind == .neon ? 0.55 : 0.35) : 1)
     }
 
     @State private var isPressed = false
 
-    private var background: Color {
+    @ViewBuilder
+    private var backgroundView: some View {
         switch kind {
-        case .neon: return .clear
-        case .sunset: return .clear
-        case .glass: return ReaderTheme.panel.opacity(hover ? 0.85 : 0.35)
-        case .ghost, .danger: return .clear
-        case .icon: return ReaderTheme.panel.opacity(hover ? 0.85 : 0.35)
+        case .neon:
+            ReaderTheme.neon
+                .overlay(
+                    LinearGradient(
+                        colors: [Color.white.opacity(hover ? 0.45 : 0.28), .clear],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                )
+        case .sunset:
+            LinearGradient(
+                colors: [
+                    ReaderTheme.pink.opacity(hover ? 0.30 : 0.13),
+                    ReaderTheme.orange.opacity(hover ? 0.22 : 0.09),
+                ],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .glass:
+            ReaderTheme.panel.opacity(hover ? 0.85 : 0.35)
+        case .ghost, .danger:
+            Color.clear
+        case .icon:
+            ReaderTheme.panel.opacity(hover ? 0.85 : 0.35)
         }
     }
 

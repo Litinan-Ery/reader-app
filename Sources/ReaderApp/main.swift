@@ -71,6 +71,8 @@ final class ReaderViewModel: ObservableObject {
     /// Image URL/path -> description, resolved ahead of playback (PRD: 2 blocks prefetch).
     private var imageDescriptionCache: [String: String] = [:]
     private var currentSegmentIndex = 0
+    private var sessionStartDate: Date?
+    private var sessionDuration: TimeInterval?
     private var activeRunID: UUID?
     private var selectedVoiceSample: VoiceSample?
     private var truncatedSegmentCount = 0
@@ -89,11 +91,18 @@ final class ReaderViewModel: ObservableObject {
             self.isRunning = false
             self.isPaused = false
             self.progress = 1.0
+            if let start = self.sessionStartDate {
+                self.sessionDuration = Date().timeIntervalSince(start)
+            }
+            let durationText = self.sessionDuration.map(Self.formatDuration) ?? ""
             self.status = self.truncatedSegmentCount > 0
-                ? "朗读完成，已跳过 \(self.truncatedSegmentCount) 个异常片段的尾部"
-                : "朗读完成"
+                ? "朗读完成 · 用时 \(durationText)（已跳过 \(self.truncatedSegmentCount) 个异常片段的尾部）"
+                : "朗读完成 · 用时 \(durationText)"
             if self.smokeTestEnabled {
                 smokeLog("[smoke] playback completed")
+                // Debug aid: READER_SMOKE_HOLD=1 keeps the window open after
+                // completion so states can be screenshotted.
+                guard getenv("READER_SMOKE_HOLD") == nil else { return }
                 NSApplication.shared.terminate(nil)
             }
         }
@@ -249,6 +258,8 @@ final class ReaderViewModel: ObservableObject {
         firstAudioMs = nil
         generationSpeed = nil
         truncatedSegmentCount = 0
+        sessionStartDate = nil
+        sessionDuration = nil
 
         contentSnapshot = nil
         preparedSegments = []
@@ -282,6 +293,8 @@ final class ReaderViewModel: ObservableObject {
         firstAudioMs = nil
         generationSpeed = nil
         truncatedSegmentCount = 0
+        sessionStartDate = Date()
+        sessionDuration = nil
         status = "正在加载克隆语音模型…"
         playbackEngine.reset()
         playbackEngine.setSpeed(Float(speed))
@@ -319,7 +332,26 @@ final class ReaderViewModel: ObservableObject {
         playbackEngine.stop()
         isRunning = false
         isPaused = false
+        sessionStartDate = nil
+        sessionDuration = nil
         status = "已停止朗读"
+    }
+
+    /// 状态行文案与 ETA（对齐设计稿："正在朗读 · 第 X / N 节 · 快照已锁定"）
+    var remainingTimeText: String? {
+        guard isRunning, progress > 0.02, let start = sessionStartDate else { return nil }
+        let elapsed = Date().timeIntervalSince(start)
+        let remaining = elapsed * (1 - progress) / progress
+        return Self.formatDuration(remaining)
+    }
+
+    var completedDurationText: String? {
+        sessionDuration.map(Self.formatDuration)
+    }
+
+    static func formatDuration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 
     var voiceSampleFileName: String {
@@ -649,7 +681,7 @@ final class ReaderViewModel: ObservableObject {
                             self.firstAudioMs = firstChunkMs
                         }
                         if !self.isPaused {
-                            self.status = "正在朗读：第 \(index + 1) / \(segments.count) 节"
+                            self.status = "正在朗读 · 第 \(index + 1) / \(segments.count) 节 · 快照已锁定"
                         }
                     }
                 }
@@ -836,6 +868,13 @@ final class ReaderViewModel: ObservableObject {
     /// messaging host and auto-starts reading when the app is idle.
     private func startIncomingSnapshotWatcher() {
         let path = NSHomeDirectory() + "/.reader/incoming/snapshot.json"
+        // 只响应启动之后新到达的快照：预置已有文件的戳，避免每次启动
+        // 都重播上一次的 Chrome 内容（也会让 idle 状态无法进入）。
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+           let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970,
+           let size = attributes[.size] as? Int {
+            lastIncomingSnapshotStamp = (mtime, size)
+        }
         let queue = DispatchQueue(label: "com.readerapp.incoming", qos: .utility)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 1.5)
@@ -987,6 +1026,19 @@ struct ReaderView: View {
             || model.status.contains("不可用") || model.status.contains("无法")
     }
     private var progressText: String { String(format: "%.0f%%", model.progress * 100) }
+
+    private var progressLabel: String {
+        if isCompleted {
+            if let duration = model.completedDurationText {
+                return "100% · 用时 \(duration)"
+            }
+            return "100%"
+        }
+        if let remaining = model.remainingTimeText {
+            return "\(progressText) · 剩余 \(remaining)"
+        }
+        return progressText
+    }
 
     private var segmentLabel: String {
         if !model.hasContent { return "等待开始" }
@@ -1165,11 +1217,11 @@ struct ReaderView: View {
     private var progressBlock: some View {
         VStack(spacing: 3) {
             HStack {
-                Text("朗读进度 · 快照已锁定")
+                Text("朗读进度")
                     .font(.system(size: 9.5))
                     .foregroundStyle(ReaderTheme.muted)
                 Spacer()
-                Text(progressText)
+                Text(progressLabel)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(ReaderTheme.dim)
                     .monospacedDigit()

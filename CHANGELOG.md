@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.0-alpha.12] - 2026-08-02
+
+- Fix (vision-model debug round): neon/sunset ThemeButton backgrounds were
+  never filled (background returned .clear) - now gradient-filled with inner
+  highlight; disabled neon buttons use 0.55 opacity so the idle play icon
+  stays visible.
+- Add session ETA/elapsed: progress row shows "百分比 · 剩余 mm:ss",
+  completed shows "100% · 用时 mm:ss"; reading status text matches the
+  design ("正在朗读 · 第 X / N 节 · 快照已锁定").
+- Chrome incoming watcher preloads the existing snapshot stamp so a fresh
+  launch no longer replays the last Chrome content (idle state reachable).
+- READER_SMOKE_HOLD=1 debug aid keeps the window open after playback
+  completes for state screenshots.
+- PRD: 界面设计规范 updated to V9 定稿 (bright neon dual-state button,
+  four states, ETA texts, no empty hero page). HANDOFF section 0 rewritten
+  with full progress summary.
+
 ## [0.1.0-alpha.11] - 2026-08-02
 
 - Play/pause button brightened (Tokyo Night): neon gradient now runs blue ->

@@ -3,71 +3,80 @@
 > 生成时间：2026-08-01
 > Git 状态：使用 `git status --short --branch` 获取当前分支和工作树状态
 
-## 0. 2026-08-01 当前实际状态（以此节优先）
+## 0. 2026-08-02 当前实际状态（以此节优先）
 
-本文件其余章节记录的是早期骨架阶段，部分“已完成/未验证”结论已经过时。
-当前基线（0.1.0-alpha.2，已提交）：
+本文件其余章节记录早期骨架阶段，部分结论已过时。当前基线为
+0.1.0-alpha.11（含未提交的 UI 修复，见 git status），功能与验证进展如下。
 
-- 已完成可更换声音样本的本地流式克隆朗读；默认使用
-  `spk_1781260470.wav`，支持 WAV/FLAC/AIFF/M4A/AAC/MP3，选择结果保存在本机。
-- TXT、Markdown、原生文本 PDF 已接入统一 `ContentSnapshot` 内容块流水线。
-- 已完成公开网页入口：非持久化 WKWebView 渲染，内置 Mozilla Readability
-  0.6.0 提取正文，生成不可变快照；本机/局域网地址会被拒绝。
-- 已完成开始、暂停、恢复、上一段、下一段、重试、语速、音量、退出，
-  以及 PRD 新增的“关闭”按钮（复位会话：文档/链接/音色恢复可更改、
-  进度回到起点；冒烟断言 `close reset OK`）。
-- 后端启动即后台预热 TTS 引擎（工作线程执行，事件循环保持响应），
-  关闭时取消预热任务；App 就绪流程等待 `tts_ready`，后端等待窗口 12s。
-- 性能实测：模型冷加载 1.1–1.7s；热首块 p50 193–247ms / p95 196–305ms
-  （PRD ≤0.8s）；RTF 0.50–0.58（约 2 倍实时，PRD ≥1.3x）；加载后 RSS 2.7GB
-  （PRD 稳态 ≤24GB）；冒烟实测暂停 0ms、恢复 51ms、首段音频 571ms（迁移副本
-  冷路径 3848ms，PRD ≤6s）。
-- 新增工具：`benchmark_tts.py`（流式首块/p95/RTF/内存）、
-  `benchmark_endurance.py`（60 分钟耐久：播放时钟、欠载检测、暂停/恢复/退出
-  计时、内存采样）、`benchmark_duty_cycle.py`（模拟 App“预生成 3 段+播放排空”
-  真实占空比的持续测试，可加 `--clear-cache` 验证 MLX 缓存假设）、
-  `benchmark_wer.py`（本地 whisper-small 字错率，含繁转简与中文数字归一化）、
-  `scripts/prepare_blind_eval.py`（盲评包生成，产物在 `.build/blind-eval/`）。
-- 性能验收注意：**本机必须接通交流电源**。2026-08-01 晚实测发现机器处于
-  电池供电（60% 放电）时，M4 Max GPU 被限功率，持续生成 RTF 从交流电下的
-  ~0.5 退化到 ~1.1-1.3（2 倍级差异）；已排除内存泄漏（mlx_active 稳定
-  2.58GB）与 `mlx.clear_cache()` 无效。60 分钟耐久（100% 占空比）与 30 分钟
-  占空比测试均需在交流电下重新执行，当前电池模式数据不作验收结论。
-- Release 应用 `dist/Reader App.app`（约 644MB）已自包含：内嵌
-  python-build-standalone 运行时与全部后端依赖，可选 `BUNDLE_MODEL=1`
-  内嵌模型缓存；迁移到其他目录冒烟验证通过，不再依赖本工程 `.venv`。
-- PRD 已更新：“关闭”按钮语义；视觉模型改为本地 Ollama `minicpm-v4.6`
-  （`qwen3.5:4b-mlx` 实测声称支持 vision 但无法看图，已弃用；`minicpm-v4.6`
-  实测可正常描述图片）。
-- 视觉链路已接入（P1）：`backend/vision/ollama_vision.py` 通过本地 Ollama
-  调用 minicpm-v4.6（keep_alive 常驻、num_ctx 限长、小图自动 2x 放大、
+### 功能完成情况（对照 PRD）
+
+- **本地朗读核心**：TXT/Markdown/原生文本 PDF 解析 → `ContentSnapshot`
+  块流水线；流式切段（40–120 字）+ 3 段预取 + 安全时长上限；公开网页
+  （WKWebView + Readability，拒绝本机/局域网）；克隆音色可换样本
+  （WAV/FLAC/AIFF/M4A/AAC/MP3），不回落系统语音。
+- **播放控制**：开始/暂停/恢复/上一节/下一节/重试/语速/音量/关闭/退出，
+  顺序固定为 PRD 的“上一节 → 播放/暂停 → 关闭 → 下一节”（重试/退出在
+  右侧）；“关闭”复位会话；退出清理后端（正常路径无残留，强杀由父进程
+  监控兜底）。
+- **后端**：JSON-RPC over Unix Socket；启动即线程化预热 TTS（不阻塞事件
+  循环）；优雅关闭；`parse_file` 扩展名白名单（修复：.docx 不再被当 TXT）；
+  父进程存活监控（修复：App 被强杀后端 7s 内自退）。
+- **视觉链路（P1）**：`backend/vision/ollama_vision.py` 调用本地 Ollama
+  `minicpm-v4.6:q8_0`（keep_alive 常驻、num_ctx 限长、小图 2x 放大、
   ≤512KB JPEG、中文强制+英文重试、失败降级“这张图片暂时无法读取”）；
-  后端 RPC `vision_status` / `describe_image`；App 对 image/chart 块在播放前
-  解析描述（2 块预取缓存），朗读文本为“让我来看看。{描述}”。
-  实测（电池模式）：图表事实 100%、表格事实 100%（9/9×3）、暖 p95 6.3s
-  （PRD ≤5s，交流电下复测）。视觉基准 `benchmark_vision.py`，合成图必须用
-  真实中文字体（Hiragino Sans GB），此前 0% 是测试图字体损坏所致。
-  依赖：本机 Ollama 运行且已拉取 `minicpm-v4.6:q8_0`。
-- Chrome 扩展已实现（P2）：`extension/` 目录（MV3：activeTab/scripting/
-  contextMenus/nativeMessaging；工具栏/右键/快捷键 Alt+Shift+R|E）；
-  `extension/native_host/reader_native_host.py`（stdlib-only，Schema+长度
-  校验，原子写入 `~/.reader/incoming/snapshot.json`）；
-  `scripts/install_chrome_host.sh <扩展ID>` 注册 host；
-  App 轮询监听 incoming 快照并自动朗读（chromeTab/selection 来源）。
-  端到端冒烟通过：host→快照文件→App 自动接收→播放完成。扩展尚未在
-  Chrome 实机加载验证（需用户按 extension/README.md 加载并测试飞书页面）。
-- 最终 UI 已实现（PRD 界面设计规范 v7 · City Pop × Tokyo Night）：
-  648×351 固定紧凑窗口（隐藏标题栏+自绘顶栏）、`Theme.swift` 设计系统
-  （Tokyo Night 色板、日落/霓虹渐变、玻璃拟态、复古颗粒、统一按钮体系、
-  自绘滑块与进度条）、ReaderView 重构（来源组/进度/播放簇/双卡/脚注 +
-  空/完成/错误态与错误 toast）。冒烟通过（首段 291ms、关闭复位 OK）；
-  真实窗口截图在 `/Users/hna/Documents/本地TTS/Reader-App-设计稿/screenshots/swiftui-*.png`。
-- 未完成：macOS Vision OCR 接入、Chrome 实机验收（飞书/SPA/选中文字延迟
-  1s/1.5s）、声音档案创建流程、Fish Audio 云端 TTS、1.7B 高品质模式、
-  完整验收清单（60 分钟耐久报告待交流电复测）。
+  RPC `vision_status`/`describe_image`；App 图片块 2 块预取 + “让我来看看。
+  {描述}”。实测图表/表格事实 100%（电池模式），暖 p95 6.3s（交流电复测）。
+- **Chrome 扩展（P2）**：MV3（activeTab/scripting/contextMenus/
+  nativeMessaging），工具栏/右键/快捷键 Alt+Shift+R|E；纯文本快照提取；
+  stdlib-only native host（Schema+长度校验、原子落盘
+  `~/.reader/incoming/snapshot.json`）；App 轮询自动朗读；启动时预置已有
+  快照戳，只响应新快照（修复：不再每次启动重播旧 Chrome 内容）。
+  实机已验证：扩展加载（ID `cbccdlmpcfngimpnhbifbldbgdoggdhg`）、选中文字
+  朗读链路；“朗读当前页”与飞书页面待用户实机验收。
+- **UI（V9 定稿 · City Pop × Tokyo Night）**：648×351 固定窗口、隐藏标题栏
+  自绘顶栏；`Theme.swift` 设计系统（Tokyo Night 色板、玻璃拟态、复古颗粒、
+  日落/霓虹渐变、`ReaderIconView` 矢量自绘图标、自绘滑块/进度条）；
+  来源组（标题状态 + 等宽网页链接组/选择文档组）+ 常驻状态行 + 进度行
+  （含 ETA“剩余 mm:ss”/完成“用时 mm:ss”）+ 播放簇 + 声音/调节双卡 +
+  脚注；四状态（idle/播放/完成/错误）与错误 toast；播放/暂停主按钮为
+  高亮蓝→青→近白霓虹渐变 + 双状态（三角/双竖线）各自 hover 提亮光晕。
+  本次调试修复：① 霓虹/粉橙按钮渐变曾未填充（background 返回 .clear），
+  已改为渐变填充；② 禁用态按钮 35% 透明度几乎不可见，霓虹提升至 55%；
+  ③ 状态文案“段”→“节”、补 ETA/用时；④ 本地视觉模型逐项比对确认
+  四状态主按钮（三角/双竖线/重试）与设计稿一致。
+- **发布包**：`dist/Reader App.app` 约 660MB，内嵌 python-build-standalone
+  运行时+依赖，可迁移（/tmp 副本冒烟通过）；可选 `BUNDLE_MODEL=1`。
+
+### 性能与验收
+
+- 交流电下实测：模型冷加载 1.1–1.7s；热首块 p50 193–247ms / p95 196–305ms
+  （PRD ≤0.8s）；RTF 0.50–0.58（≥1.3x）；RSS 2.7GB；暂停 0ms/恢复 51ms；
+  冒烟首段 253–571ms；迁移冷路径 3848ms（≤6s）。
+- **注意：性能验收必须接通交流电源**。电池供电时 M4 Max GPU 被限功率，
+  持续生成 RTF 从 ~0.5 退化到 ~1.1–1.3；已排除内存泄漏（mlx_active
+  稳定 2.58GB）与 `mx.clear_cache()`。60 分钟耐久/30 分钟占空比测试待
+  交流电下重跑（`benchmark_endurance.py` / `benchmark_duty_cycle.py`）。
+- 盲评包已生成（`.build/blind-eval/`），待人工试听；字错率自动化工具
+  `benchmark_wer.py` 已就绪（whisper-small 受噪声限制，正式以人工为准）。
+
+### 测试与质量
+
+- 30/30 Python 单测通过；用例文档 `tests/TEST_CASES.md` + 可勾选清单
+  `tests/TEST_CASES_checklist.csv`（65 条：41 PASS / 1 FAIL 已修复 /
+  23 需人工）+ 问题记录 `tests/TEST_CASES_issues.md`（两条已修复：
+  parse_file 白名单、孤儿后端）。
+- 冒烟（播放/导航+关闭/网页提取/视觉）全部通过；真实窗口截图在
+  `/Users/hna/Documents/本地TTS/Reader-App-设计稿/screenshots/swiftui-*.png`。
+
+### 未完成 / 待办
+
+- Chrome 实机验收：朗读当前页、快捷键、飞书登录文档（延迟 1s/1.5s 目标）。
+- 交流电复测：视觉暖 p95≤5s、60 分钟耐久、占空比。
+- 声音档案创建流程（30–60 分钟录音建档 UI）、macOS Vision OCR、
+  Fish Audio 云端 TTS + Keychain、1.7B 高品质模式、双主题（黄昏/深夜）、
+  剩余时间/用时已实现（ETA 基于进度外推，长文精度待验证）。
 
 ---
-
 ## 1. 项目概述
 
 - **项目名称**: Reader App — macOS 本地文档/网页克隆语音朗读器
