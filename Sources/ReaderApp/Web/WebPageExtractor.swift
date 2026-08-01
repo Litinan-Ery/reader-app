@@ -221,7 +221,7 @@ final class WebPageExtractor: NSObject, WKNavigationDelegate {
             return try String(contentsOf: bundled, encoding: .utf8)
         }
         let developmentCopy = URL(
-            fileURLWithPath: "/Users/hna/reader-app/Resources/Web/Readability.js"
+            fileURLWithPath: readerProjectRoot + "/Resources/Web/Readability.js"
         )
         return try String(contentsOf: developmentCopy, encoding: .utf8)
     }

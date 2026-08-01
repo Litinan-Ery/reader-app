@@ -6,7 +6,13 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # Python runtime
 # ---------------------------------------------------------------------------
-PYTHON_EXECUTABLE = "/Users/hna/reader-app/.venv/bin/python3"
+PROJECT_ROOT = Path(
+    os.environ.get(
+        "READER_PROJECT_ROOT",
+        Path(__file__).resolve().parents[1],
+    )
+)
+PYTHON_EXECUTABLE = str(PROJECT_ROOT / ".venv" / "bin" / "python3")
 
 # Socket
 BASE_DIR = Path(os.environ.get("READER_BACKEND_DIR", Path.home() / ".reader"))

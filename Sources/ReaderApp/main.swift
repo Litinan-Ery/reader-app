@@ -3,7 +3,8 @@ import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let projectRoot = "/Users/hna/reader-app"
+let readerProjectRoot = ProcessInfo.processInfo.environment["READER_PROJECT_ROOT"]
+    ?? "/Users/hna/Developer/personal/reader-app"
 private let defaultVoiceReferencePath = "/Users/hna/content/voice/spk_1781260470.wav"
 private let voiceSampleDefaultsKey = "com.hna.readerapp.voiceSamplePath"
 
@@ -337,10 +338,10 @@ final class ReaderViewModel: ObservableObject {
     private func launchBackend() {
         let process = Process()
         process.executableURL = URL(
-            fileURLWithPath: projectRoot + "/.venv/bin/python3"
+            fileURLWithPath: readerProjectRoot + "/.venv/bin/python3"
         )
         process.arguments = ["-m", "backend.server"]
-        process.currentDirectoryURL = URL(fileURLWithPath: projectRoot)
+        process.currentDirectoryURL = URL(fileURLWithPath: readerProjectRoot)
         var environment = ProcessInfo.processInfo.environment
         environment["HF_HUB_OFFLINE"] = "1"
         environment["TRANSFORMERS_OFFLINE"] = "1"

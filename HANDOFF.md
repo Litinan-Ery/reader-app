@@ -42,7 +42,7 @@
 |------|-----|
 | Python 版本 | Python 3.12 (Homebrew) |
 | Python 路径 | `/opt/homebrew/bin/python3.12` |
-| 虚拟环境 | `/Users/hna/reader-app/.venv` |
+| 虚拟环境 | `/Users/hna/Developer/personal/reader-app/.venv` |
 | 激活命令 | `source .venv/bin/activate` |
 
 ### 2.2 依赖列表 (精确版本)
@@ -71,7 +71,7 @@
 
 | 项目 | 值 |
 |------|-----|
-| 仓库路径 | `/Users/hna/reader-app/.git` |
+| 仓库路径 | `/Users/hna/Developer/personal/reader-app/.git` |
 | 分支 | `main` |
 | 提交数 | 运行 `git rev-list --count HEAD` 获取 |
 | 远程仓库 | 无 (本地仓库) |
@@ -360,28 +360,28 @@ idle --> preparing --> buffering --> playing <--> paused
 ### 启动后端服务
 
 ```
-cd /Users/hna/reader-app
+cd /Users/hna/Developer/personal/reader-app
 .venv/bin/python3 -m backend.server
 ```
 
 ### TTS 基准测试
 
 ```
-cd /Users/hna/reader-app
+cd /Users/hna/Developer/personal/reader-app
 .venv/bin/python3 benchmark_tts.py --text "测试文本"
 ```
 
 ### Swift 构建 (仅终端)
 
 ```
-cd /Users/hna/reader-app
+cd /Users/hna/Developer/personal/reader-app
 swift build
 ```
 
 ### 运行 Swift App
 
 ```
-cd /Users/hna/reader-app
+cd /Users/hna/Developer/personal/reader-app
 swift run
 ```
 
@@ -389,7 +389,7 @@ swift run
 
 ```
 # 激活
-source /Users/hna/reader-app/.venv/bin/activate
+source /Users/hna/Developer/personal/reader-app/.venv/bin/activate
 
 # 安装依赖
 pip install -r requirements.txt
