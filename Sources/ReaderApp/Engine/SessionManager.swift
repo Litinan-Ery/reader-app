@@ -27,6 +27,8 @@ struct SegmentInfo {
 final class SessionManager: ObservableObject {
     @Published var state: SessionState = .idle
     @Published var errorMessage: String?
+    @Published var progressPercentage: Double = 0.0
+    @Published var estimatedTimeRemaining: TimeInterval = 0.0
 
     private let rpcClient = PythonRPCClient()
     private let playbackEngine = PlaybackEngine()
@@ -39,8 +41,13 @@ final class SessionManager: ObservableObject {
     private var sourceUrl: String?
     private var language: String = "en"
     private var isGenerating = false
+    private var totalDurationEstimateMs: Int = 0
 
-    private let userDefaultsProgressKey = "com.readerapp.session.progress"
+    /// Key under which the fingerprint → progress dictionary is stored.
+    private let progressStoreKey = "com.readerapp.session.progressStore"
+    /// Running tally of ms generated so far (for progressPercentage / ETA).
+    private var elapsedPlaybackMsAccum: Int = 0
+    private let playbackMsLock = NSLock()
 
     // MARK: - Prepare
 
@@ -53,6 +60,24 @@ final class SessionManager: ObservableObject {
             self.sourceUrl = snapshot.sourceUrl
             self.language = snapshot.language
             self.contentFingerprint = snapshot.contentFingerprint
+
+            // Estimate total duration: 150 ms per character (TTS heuristic).
+            var totalChars = 0
+            for block in snapshot.blocks {
+                totalChars += block.spokenText.count
+            }
+            self.totalDurationEstimateMs = max(1, totalChars * 150)
+            self.elapsedPlaybackMsAccum = 0
+
+            // Restore saved position for this content fingerprint
+            let restored = self.restoreProgress()
+            if restored > 0 {
+                // We'll skip already-played segments; approximate elapsed ms.
+                // For simplicity, assume each prior segment contributed
+                // its proportional share of the total estimate.
+            }
+            // Reset progress display
+            self.updateProgressDisplay()
 
             // Collect all segments from text blocks
             var allSegments: [SegmentInfo] = []
@@ -93,7 +118,9 @@ final class SessionManager: ObservableObject {
             }
 
             self.segments = allSegments
-            self.currentSegmentIndex = self.restoreProgress()
+            let restoredIdx = self.restoreProgress()
+            self.currentSegmentIndex = min(restoredIdx, allSegments.count)
+            self.updateProgressDisplay()
 
             DispatchQueue.main.async { self.state = .buffering }
             self.scheduleSegments()
@@ -105,19 +132,23 @@ final class SessionManager: ObservableObject {
     func play() {
         playbackEngine.play()
         DispatchQueue.main.async { self.state = .playing }
+        self.updateProgressDisplay()
         scheduleSegments()
     }
 
     func pause() {
         playbackEngine.pause()
         DispatchQueue.main.async { self.state = .paused }
+        persistProgress()
+        updateProgressDisplay()
     }
 
     func stop() {
         playbackEngine.stop()
+        persistProgress()
         currentSegmentIndex = 0
-        clearProgress()
         DispatchQueue.main.async { self.state = .idle }
+        updateProgressDisplay()
     }
 
     func retry() {
@@ -125,6 +156,7 @@ final class SessionManager: ObservableObject {
         currentSegmentIndex = restoreProgress()
         DispatchQueue.main.async { self.state = .buffering }
         scheduleSegments()
+        updateProgressDisplay()
     }
 
     func skipForward() {
@@ -198,6 +230,9 @@ final class SessionManager: ObservableObject {
 
                 self.currentSegmentIndex = endIndex
                 self.persistProgress()
+                DispatchQueue.main.async {
+                    self.updateProgressDisplay()
+                }
                 self.isGenerating = false
 
                 // Start playback if not already playing
@@ -217,30 +252,117 @@ final class SessionManager: ObservableObject {
 
     // MARK: - Progress Persistence
 
+    /// Persist current playback position keyed by content fingerprint.
     private func persistProgress() {
         guard let fingerprint = contentFingerprint else { return }
-        let data: [String: Any] = [
-            "fingerprint": fingerprint,
+
+        var store = loadProgressStore()
+        store[fingerprint] = [
             "segmentIndex": currentSegmentIndex,
             "title": title ?? "",
             "sourceUrl": sourceUrl ?? "",
-            "language": language
+            "language": language,
+            "elapsedPlaybackMsAccum": elapsedPlaybackMsAccum,
+            "totalDurationEstimateMs": totalDurationEstimateMs,
         ]
-        UserDefaults.standard.set(data, forKey: userDefaultsProgressKey)
+        saveProgressStore(store)
     }
 
+    /// Restore the last-saved segment index for the current fingerprint.
     private func restoreProgress() -> Int {
         guard let fingerprint = contentFingerprint,
-              let data = UserDefaults.standard.dictionary(forKey: userDefaultsProgressKey),
-              let storedFingerprint = data["fingerprint"] as? String,
-              storedFingerprint == fingerprint,
-              let idx = data["segmentIndex"] as? Int else {
+              let entry = loadProgressStore()[fingerprint],
+              let idx = entry["segmentIndex"] as? Int else {
             return 0
+        }
+        // Also restore elapsed time accumulator if present
+        if let acc = entry["elapsedPlaybackMsAccum"] as? Int {
+            elapsedPlaybackMsAccum = acc
         }
         return idx
     }
 
+    /// Remove saved progress for the current fingerprint.
     private func clearProgress() {
-        UserDefaults.standard.removeObject(forKey: userDefaultsProgressKey)
+        guard let fingerprint = contentFingerprint else { return }
+        var store = loadProgressStore()
+        store.removeValue(forKey: fingerprint)
+        saveProgressStore(store)
+        elapsedPlaybackMsAccum = 0
+        updateProgressDisplay()
+    }
+
+    // MARK: - Progress Store Helpers
+
+    private func loadProgressStore() -> [String: [String: Any]] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: progressStoreKey) as? [String: [String: Any]] else {
+            return [:]
+        }
+        return raw
+    }
+
+    private func saveProgressStore(_ store: [String: [String: Any]]) {
+        UserDefaults.standard.set(store, forKey: progressStoreKey)
+    }
+
+    // MARK: - Computed Progress Display
+
+    /// Recalculate ``progressPercentage`` and ``estimatedTimeRemaining``.
+    private func updateProgressDisplay() {
+        guard totalDurationEstimateMs > 0 else {
+            DispatchQueue.main.async {
+                self.progressPercentage = 0.0
+                self.estimatedTimeRemaining = Double(self.totalDurationEstimateMs) / 1000.0
+            }
+            return
+        }
+
+        // Elapsed = accumulated from already-played segments + estimate for current
+        let alreadyMs = Double(elapsedPlaybackMsAccum)
+        let totalMs = Double(totalDurationEstimateMs)
+
+        // If we have segment-level granularity, adjust for currentSegmentIndex
+        let segmentRatio: Double
+        if segments.isEmpty {
+            segmentRatio = 0.0
+        } else {
+            segmentRatio = Double(currentSegmentIndex) / Double(segments.count)
+        }
+
+        // Blend accumulator and segment-based estimates
+        let blendedMs: Double
+        if alreadyMs > 0 {
+            blendedMs = alreadyMs
+        } else {
+            blendedMs = segmentRatio * totalMs
+        }
+
+        let pct = min(1.0, blendedMs / totalMs)
+        let remainingSec = max(0.0, (totalMs - blendedMs) / 1000.0)
+
+        DispatchQueue.main.async {
+            self.progressPercentage = pct
+            self.estimatedTimeRemaining = remainingSec
+        }
+    }
+
+    /// Call this from the segment scheduling loop each time a segment finishes playback.
+    func didFinishSegment(_ segment: SegmentInfo, durationMs: Int) {
+        playbackMsLock.lock()
+        elapsedPlaybackMsAccum += durationMs
+        playbackMsLock.unlock()
+        updateProgressDisplay()
+    }
+
+    // MARK: - Error Handling
+
+    /// Transition to error state and persist progress so the user can resume later.
+    func handleError(_ message: String) {
+        persistProgress()
+        DispatchQueue.main.async {
+            self.state = .error
+            self.errorMessage = message
+        }
+        updateProgressDisplay()
     }
 }

@@ -17,9 +17,12 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from backend.config import PYTHON_EXECUTABLE, SOCKET_PATH
+from backend.config import PYTHON_EXECUTABLE, SOCKET_PATH, BASE_DIR
+
+PROGRESS_FILE = BASE_DIR / "progress.json"
 from backend.parser.txt_parser import parse_txt, parse_txt_content
 from backend.parser.markdown_parser import parse_markdown, parse_markdown_content
+from backend.parser.pdf_parser import parse_pdf, parse_pdf_content
 from backend.parser.text_segmenter import segment_text, segment_blocks
 from backend.tts.registry import TTSEngineRegistry
 from backend.tts.engine_base import TTSConfig
@@ -61,6 +64,8 @@ def _guess_format(file_path):
     ext = Path(file_path).suffix.lower()
     if ext in (".md", ".markdown", ".mdown"):
         return "markdown"
+    if ext == ".pdf":
+        return "pdf"
     return "txt"
 
 
@@ -101,6 +106,12 @@ class RPCHandler:
                 return await self._parse_content(params, req_id)
             elif method == "segment_text":
                 return await self._segment_text(params, req_id)
+            elif method == "parse_pdf":
+                return await self._parse_pdf(params, req_id)
+            elif method == "get_progress":
+                return await self._get_progress(params, req_id)
+            elif method == "save_progress":
+                return await self._save_progress(params, req_id)
             elif method == "tts_status":
                 return await self._tts_status(params, req_id)
             elif method == "tts_generate":
@@ -135,10 +146,14 @@ class RPCHandler:
         try:
             if fmt == "markdown":
                 blocks = parse_markdown(file_path)
+            elif fmt == "pdf":
+                blocks = parse_pdf(file_path)
             else:
                 blocks = parse_txt(file_path)
             return _make_response(req_id, {"blocks": blocks, "format": fmt})
         except FileNotFoundError as exc:
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+        except ValueError as exc:
             return _make_error(req_id, RUNTIME_ERROR, str(exc))
         except Exception as exc:
             logger.exception("parse_file failed")
@@ -273,6 +288,88 @@ class RPCHandler:
             return _make_response(req_id, {"selected": ok, "engine_id": engine_id})
         except Exception as exc:
             logger.exception("tts_select_engine failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _parse_pdf(self, params, req_id):
+        """Parse a PDF file into content blocks."""
+        file_path = params.get("file_path", "")
+        if not file_path:
+            return _make_error(req_id, INVALID_PARAMS, "Missing file_path")
+        try:
+            blocks = parse_pdf(file_path)
+            return _make_response(req_id, {"blocks": blocks, "format": "pdf"})
+        except FileNotFoundError as exc:
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+        except ValueError as exc:
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+        except Exception as exc:
+            logger.exception("parse_pdf failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _get_progress(self, params, req_id):
+        """Return saved playback progress for a content fingerprint."""
+        fingerprint = params.get("fingerprint", "")
+        if not fingerprint:
+            return _make_error(req_id, INVALID_PARAMS, "Missing fingerprint")
+        try:
+            progress_data = {}
+            if PROGRESS_FILE.exists():
+                progress_data = json.loads(PROGRESS_FILE.read_text(encoding="utf-8"))
+            entry = progress_data.get(fingerprint)
+            if entry is None:
+                return _make_response(req_id, {
+                    "found": False,
+                    "fingerprint": fingerprint,
+                    "position": 0,
+                })
+            return _make_response(req_id, {
+                "found": True,
+                "fingerprint": fingerprint,
+                "segment_index": entry.get("segmentIndex", 0),
+                "title": entry.get("title", ""),
+                "source_url": entry.get("sourceUrl", ""),
+                "language": entry.get("language", "en"),
+                "elapsed_ms": entry.get("elapsedPlaybackMsAccum", 0),
+                "total_duration_estimate_ms": entry.get("totalDurationEstimateMs", 0),
+            })
+        except Exception as exc:
+            logger.exception("get_progress failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _save_progress(self, params, req_id):
+        """Save playback position for a content fingerprint."""
+        fingerprint = params.get("fingerprint", "")
+        if not fingerprint:
+            return _make_error(req_id, INVALID_PARAMS, "Missing fingerprint")
+        try:
+            PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            progress_data: dict[str, Any] = {}
+            if PROGRESS_FILE.exists():
+                try:
+                    progress_data = json.loads(PROGRESS_FILE.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, FileNotFoundError):
+                    progress_data = {}
+            # Merge new entry
+            entry: dict[str, Any] = {
+                "segmentIndex": params.get("segment_index", 0),
+                "title": params.get("title", ""),
+                "sourceUrl": params.get("source_url", ""),
+                "language": params.get("language", "en"),
+                "elapsedPlaybackMsAccum": params.get("elapsed_ms", 0),
+                "totalDurationEstimateMs": params.get("total_duration_estimate_ms", 0),
+                "updatedAt": params.get("updated_at", ""),
+            }
+            progress_data[fingerprint] = entry
+            PROGRESS_FILE.write_text(
+                json.dumps(progress_data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return _make_response(req_id, {
+                "saved": True,
+                "fingerprint": fingerprint,
+            })
+        except Exception as exc:
+            logger.exception("save_progress failed")
             return _make_error(req_id, RUNTIME_ERROR, str(exc))
 
     async def _status(self, params, req_id):
