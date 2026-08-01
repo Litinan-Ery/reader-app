@@ -8,7 +8,7 @@ A-06,后端,P2,非法方法,后端运行,发送未知 method,返回 JSON-RPC 错
 B-01,文档,P0,TXT 解析,App/RPC 就绪,parse_file txt,返回内容块，可朗读,PASS,1 block（单段 fixture）
 B-02,文档,P1,MD 解析,App/RPC 就绪,parse_file md,标题/列表/表格块齐全,PASS,heading/text/list/table
 B-03,文档,P1,原生文本 PDF,App/RPC 就绪,parse_file pdf,正确提取文本,PASS,RPC 实测内容正确
-B-04,文档,P2,不支持格式,App/RPC 就绪,parse_file docx,提示不支持,FAIL,问题1：后端无扩展名白名单，.docx 被当 TXT 解析（App 层有守卫）
+B-04,文档,P2,不支持格式,App/RPC 就绪,parse_file docx,提示不支持,PASS,已修复：扩展名白名单+回归测试
 B-05,文档,P2,空文档,App/RPC 就绪,parse_file 空白 txt,无可朗读内容,PASS,返回 0 blocks
 B-06,文档,P2,解析中重复点击,解析进行中,再次选择文档,第二次被忽略,未执行,需 GUI 人工
 C-01,网页,P0,公开网页,可联网,读取 example.com,提取正文可朗读,PASS,"web-smoke: blocks=2, 111 字"
@@ -33,7 +33,7 @@ E-07,播放,P1,完成,短文档,播至结束,朗读完成/进度100%/重新播�
 E-08,播放,P2,未选内容点开始,无内容,点开始,按钮禁用,PASS,代码审查 + J-01 截图（禁用态）
 F-01,会话,P0,关闭复位,播放中/就绪,点关闭,标题/进度/链接/音色复位,PASS,导航冒烟 close reset OK
 F-02,会话,P1,关闭后重开,已关闭,选新文档,从头朗读不继承,未执行,需 GUI 人工
-F-03,会话,P0,退出清理,播放中,Cmd+Q/退出,App+后端退出无残留,PASS,正常退出路径无新增残留；异常强杀见问题2
+F-03,会话,P0,退出清理,播放中,Cmd+Q/退出,App+后端退出无残留,PASS,正常退出无残留；异常强杀已修复（父进程监控 E2E 验证）
 F-04,会话,P2,无会话关闭禁用,全新启动,观察关闭按钮,禁用,未执行,需 GUI 人工
 G-01,视觉,P0,视觉状态,Ollama 运行,vision_status,available=true,PASS,
 G-02,视觉,P0,本地图片描述,后端运行,describe_image 表格图,中文描述且 9/9 事实正确,PASS,9/9 事实，7s

@@ -1,19 +1,21 @@
 # 测试发现问题记录（2026-08-01）
 
-## 问题 1（中优先级）· B-04：后端 parse_file 缺少扩展名白名单
+## 问题 1（中优先级）· B-04：后端 parse_file 缺少扩展名白名单 — ✅ 已修复（2026-08-01）
 - **现象**：`parse_file` 传入 `.docx`（伪文件）时被当作 TXT 解析，返回二进制内容块。
 - **影响**：App 层 `loadDocument` 有扩展名守卫，用户路径不可达；但后端 API 无校验，
   未来接 Chrome/其它入口时可能引入脏内容。
-- **建议**：`server._parse_file` 增加扩展名白名单（txt/md/markdown/pdf），未知扩展返回
-  INVALID_PARAMS 错误。
+- **修复**：`server._parse_file` 增加 `ALLOWED_DOC_EXTENSIONS` 白名单（txt/md/markdown/mdown/pdf），
+  未知扩展返回 INVALID_PARAMS“不支持的文档格式”；显式 format 参数也做白名单校验。
+  回归测试：`tests/test_server_guard.py` 6 条通过。
 
-## 问题 2（中优先级）· F-03：App 被强杀时后端进程残留
+## 问题 2（中优先级）· F-03：App 被强杀时后端进程残留 — ✅ 已修复（2026-08-01）
 - **现象**：`pkill` 杀掉 App 主进程后，子进程 `backend.server` 成为孤儿继续运行
   （实测残留 3 个，累计存活 30+ 分钟）。
 - **影响**：正常退出（Cmd+Q/退出按钮）路径无残留；异常终止会堆积后端进程并占用内存
   （每个约 2.7GB 峰值）。
-- **建议**：后端增加父进程存活监控（定期检查父 PID，父死则退出）；或 App 使用
-  `process.terminationHandler` 保证退出时回收子进程。
+- **修复**：后端 `_serve` 循环增加父进程存活监控（`_parent_died(launcher_pid)`，
+  0.5s 轮询；父进程退出（被 reparent 到 launchd）即触发优雅关闭）。
+  E2E 验证：`kill -9` App 后后端 7s 内自动退出（日志 Parent process exited）。
 
 ## 观察项（非缺陷）
 - B-03 测试脚本断言大小写错误（`Native PDF` vs `native PDF`），实际功能正常。

@@ -59,6 +59,9 @@ def _make_error(req_id, code, message, data=None):
     }
 
 
+ALLOWED_DOC_EXTENSIONS = {".txt", ".md", ".markdown", ".mdown", ".pdf"}
+
+
 def _guess_format(file_path):
     """Guess file format from extension."""
     ext = Path(file_path).suffix.lower()
@@ -169,7 +172,20 @@ class RPCHandler:
         file_path = params.get("file_path", "")
         if not file_path:
             return _make_error(req_id, INVALID_PARAMS, "Missing file_path")
-        fmt = params.get("format") or _guess_format(file_path)
+        fmt = params.get("format")
+        if fmt is None:
+            # Extension whitelist: unknown formats must not fall through to
+            # the TXT parser (a .docx/.bin would otherwise be read as text).
+            ext = Path(file_path).suffix.lower()
+            if ext not in ALLOWED_DOC_EXTENSIONS:
+                return _make_error(
+                    req_id,
+                    INVALID_PARAMS,
+                    "不支持的文档格式: %s（支持 txt/md/markdown/pdf）" % (ext or "(无扩展名)"),
+                )
+            fmt = _guess_format(file_path)
+        elif fmt not in ("txt", "markdown", "pdf"):
+            return _make_error(req_id, INVALID_PARAMS, "未知格式: %s" % fmt)
         try:
             if fmt == "markdown":
                 blocks = parse_markdown(file_path)
@@ -713,6 +729,15 @@ def get_python_executable() -> str:
     return PYTHON_EXECUTABLE
 
 
+def _parent_died(launcher_pid: int) -> bool:
+    """True when the process that launched us is no longer our parent.
+
+    A reparented child (parent killed, adopted by launchd, pid 1) would
+    otherwise keep running forever as an orphan.
+    """
+    return os.getppid() != launcher_pid
+
+
 def main():
     """Start the JSON-RPC server with signal handling."""
     logging.basicConfig(
@@ -725,11 +750,19 @@ def main():
 
     async def _serve():
         await server.start()
+        # Remember who launched us (the Swift app, a shell, or a test runner).
+        # If that parent dies (e.g. the app is force-quit), we get reparented
+        # and must shut down instead of lingering as an orphaned backend.
+        launcher_pid = os.getppid()
         # Pre-load the local TTS model in the background so the first
         # "read" request gets warm-started audio (cold-start <= 6s PRD).
         prewarm_task = asyncio.create_task(server._handler.prewarm())
 
         while not server.shutdown_requested:
+            if _parent_died(launcher_pid):
+                logger.info("Parent process %s exited; shutting down backend", launcher_pid)
+                server._handler._shutdown_requested = True
+                break
             await asyncio.sleep(0.5)
 
         # Cancel the pre-warm so shutdown never waits on model loading

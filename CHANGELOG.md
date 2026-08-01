@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.0-alpha.7] - 2026-08-01
+
+- Fix: backend parse_file extension whitelist (docx/bin no longer parsed as
+  TXT; unknown extensions return INVALID_PARAMS).
+- Fix: backend parent-death monitor - the server now shuts down promptly when
+  its launcher (the app) dies, preventing orphaned backend processes after a
+  force quit. Verified E2E (kill -9 app, backend exits <7s).
+- New regression tests: tests/test_server_guard.py (6 cases); 30 total pass.
+
 ## [0.1.0-alpha.6] - 2026-08-01
 
 - UI refinement vs v7 design:
