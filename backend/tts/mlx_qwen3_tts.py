@@ -154,10 +154,12 @@ class MLXQwen3TTSEngine(TTSEngineBase):
     # TTS generation
     # ------------------------------------------------------------------
     async def generate_stream(self, config: TTSConfig) -> AsyncIterator[TTSChunk]:
-        """Generate TTS audio, yielding one chunk with the full utterance.
+        """Generate cloned speech as small PCM chunks.
 
-        Uses mlx-audio Qwen3TTS Model.generate() with optional voice cloning
-        via reference audio path.
+        Voice cloning is fail-closed: every request must provide a readable
+        reference file.  ``mlx-audio`` performs incremental codec decoding
+        when ``stream=True`` so the first chunk can be played before the
+        complete utterance exists.
         """
         if not self._is_ready or self._model is None:
             yield TTSChunk(
@@ -173,55 +175,58 @@ class MLXQwen3TTSEngine(TTSEngineBase):
 
             t_start = time.perf_counter()
 
-            # Resolve reference audio file for voice cloning
+            # Resolve reference audio file for voice cloning. This raises for
+            # missing/invalid profiles rather than silently using a stock voice.
             ref_audio_path = self._resolve_ref_audio(config.voice_profile_id)
 
-            # Generate: model.generate() is a generator yielding GenerationResult
+            # Generate small, independent chunks. The empty split pattern is
+            # intentional: upstream segmentation already provides one semantic
+            # utterance per request.
+            max_tokens = self._max_tokens_for_text(config.text)
             gen = self._model.generate(
                 text=config.text,
                 ref_audio=ref_audio_path,
                 speed=config.speed,
                 lang_code="auto",
                 temperature=0.7,
+                split_pattern="",
+                stream=True,
+                streaming_interval=0.32,
+                max_tokens=max_tokens,
+                repetition_penalty=1.15,
             )
 
-            # Collect all audio chunks from the generator
-            audio_chunks = []
+            generated_tokens = 0
             for result in gen:
-                audio_chunks.append(result.audio)
+                generated_tokens += int(getattr(result, "token_count", 0))
+                audio_np = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+                if audio_np.size == 0:
+                    continue
+                audio_int16 = (
+                    (audio_np * 32767.0)
+                    .clip(-32768, 32767)
+                    .astype("<i2", copy=False)
+                )
+                audio_bytes = audio_int16.tobytes()
+                sample_rate = int(getattr(result, "sample_rate", self._sample_rate))
+                duration_ms = int(len(audio_bytes) / (sample_rate * 2) * 1000)
+                yield TTSChunk(
+                    audio_bytes=audio_bytes,
+                    sample_rate=sample_rate,
+                    is_final=False,
+                    duration_ms=duration_ms,
+                )
 
-            import mlx.core as mx
-
-            if len(audio_chunks) == 1:
-                audio_mx = audio_chunks[0]
-            elif len(audio_chunks) > 1:
-                audio_mx = mx.concatenate(audio_chunks, axis=0)
-            else:
+            if generated_tokens >= max_tokens:
                 yield TTSChunk(
                     audio_bytes=b"",
                     sample_rate=config.sample_rate,
                     is_final=True,
-                    error="Model produced no audio",
+                    error=(
+                        "TTS generation exceeded the safe duration for this text; "
+                        "please retry the sentence"
+                    ),
                 )
-                return
-
-            # Convert to numpy float32 [-1, 1] at 24 kHz
-            audio_np = np.array(audio_mx, dtype=np.float32)
-
-            generation_ms = int((time.perf_counter() - t_start) * 1000)
-
-            # Convert float32 [-1,1] to int16 PCM bytes
-            audio_int16 = (audio_np * 32767.0).clip(-32768, 32767).astype(np.int16)
-            audio_bytes = audio_int16.tobytes()
-
-            duration_ms = int(len(audio_bytes) / (config.sample_rate * 2) * 1000)
-
-            yield TTSChunk(
-                audio_bytes=audio_bytes,
-                sample_rate=config.sample_rate,
-                is_final=True,
-                duration_ms=duration_ms,
-            )
 
         except Exception as exc:
             yield TTSChunk(
@@ -237,16 +242,33 @@ class MLXQwen3TTSEngine(TTSEngineBase):
     def _resolve_ref_audio(self, profile_id: str) -> Optional[str]:
         """Map a voice profile id to a reference audio file path.
 
-        - 'default' / empty  -> no reference (model uses built-in voice)
-        - anything else       -> treat as file path
+        The first vertical slice accepts an explicit reference file path. A
+        later voice-profile service can resolve stable profile IDs to files,
+        but it must preserve the same fail-closed behaviour.
         """
         if not profile_id or profile_id == "default":
-            return None
+            raise ValueError("A cloned-voice reference audio file is required")
         path = Path(profile_id)
         if path.is_file():
             return str(path.resolve())
-        # Could be a voice cache key in the future
-        return None
+        raise ValueError("Voice reference audio not found: %s" % profile_id)
+
+    @staticmethod
+    def _max_tokens_for_text(text: str) -> int:
+        """Bound generation duration so a degenerate sample cannot run forever.
+
+        Qwen3-TTS emits roughly 12.5 codec tokens per second.  The estimate is
+        deliberately generous (more than twice normal speaking time), capped at
+        40 seconds because upstream segmentation keeps requests short.
+        """
+        cjk_count = sum(
+            1 for char in text
+            if ("\u3400" <= char <= "\u4dbf") or ("\u4e00" <= char <= "\u9fff")
+        )
+        other_count = sum(1 for char in text if not char.isspace()) - cjk_count
+        expected_seconds = (cjk_count / 4.0) + (max(0, other_count) / 12.0)
+        maximum_seconds = min(40.0, max(4.0, expected_seconds * 2.2 + 2.0))
+        return max(100, int(maximum_seconds * 12.5))
 
     # ------------------------------------------------------------------
     # Lifecycle

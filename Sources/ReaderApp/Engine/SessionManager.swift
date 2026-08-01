@@ -86,8 +86,8 @@ final class SessionManager: ObservableObject {
                 guard !spoken.isEmpty else { continue }
                 do {
                     let response = try self.rpcClient.segmentText(text: spoken)
-                    if let items = response.result?.arrayValue {
-                        for (i, item) in items.enumerated() {
+                    if let items = response.result?.dictValue?["segments"]?.arrayValue {
+                        for item in items {
                             let text = item.dictValue?["text"]?.stringValue ?? ""
                             let isEnd = item.dictValue?["is_sentence_end"]?.boolValue ?? false
                             allSegments.append(SegmentInfo(

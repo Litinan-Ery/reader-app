@@ -234,6 +234,16 @@ class RPCHandler:
 
     async def _tts_generate(self, params, req_id):
         """Generate TTS audio for a text segment."""
+        text = params.get("text", "").strip()
+        voice_profile_id = params.get("voice_profile_id", "")
+        if not text:
+            return _make_error(req_id, INVALID_PARAMS, "Missing text")
+        if not voice_profile_id:
+            return _make_error(
+                req_id, INVALID_PARAMS,
+                "A cloned-voice reference audio file is required",
+            )
+
         await self._ensure_registry()
         if self._registry is None or not self._registry_ready:
             return _make_error(req_id, RUNTIME_ERROR, "TTS engine not available")
@@ -242,8 +252,6 @@ class RPCHandler:
         if engine is None:
             return _make_error(req_id, RUNTIME_ERROR, "No active TTS engine")
 
-        text = params.get("text", "")
-        voice_profile_id = params.get("voice_profile_id", "default")
         speed = float(params.get("speed", 1.0))
         sample_rate = int(params.get("sample_rate", 24000))
 
@@ -269,11 +277,74 @@ class RPCHandler:
                 "audio_base64": audio_b64,
                 "sample_rate": sample_rate,
                 "duration_ms": total_ms,
-                "format": "wav",
+                "format": "pcm_s16le",
             })
         except Exception as exc:
             logger.exception("tts_generate failed")
             return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def stream_tts(self, params):
+        """Yield transport-ready PCM chunks for one cloned-voice segment."""
+        text = params.get("text", "").strip()
+        voice_profile_id = params.get("voice_profile_id", "")
+        if not text:
+            raise ValueError("Missing text")
+        if not voice_profile_id:
+            raise ValueError("A cloned-voice reference audio file is required")
+
+        await self._ensure_registry()
+        if self._registry is None or not self._registry_ready:
+            raise RuntimeError("TTS engine not available")
+        engine = self._registry.get_active_engine()
+        if engine is None:
+            raise RuntimeError("No active TTS engine")
+
+        config = TTSConfig(
+            text=text,
+            voice_profile_id=voice_profile_id,
+            speed=float(params.get("speed", 1.0)),
+            sample_rate=int(params.get("sample_rate", 24000)),
+        )
+        started = asyncio.get_running_loop().time()
+        chunk_index = 0
+        total_duration_ms = 0
+        truncated = False
+        warning = None
+        async for chunk in engine.generate_stream(config):
+            if chunk.error:
+                if chunk.error.startswith(TTS_SAFE_DURATION_ERROR):
+                    truncated = True
+                    warning = chunk.error
+                    logger.warning(
+                        "TTS segment reached its safe duration; continuing with the next segment"
+                    )
+                    break
+                raise RuntimeError(chunk.error)
+            if not chunk.audio_bytes:
+                continue
+            total_duration_ms += chunk.duration_ms
+            yield {
+                "chunk_index": chunk_index,
+                "audio_base64": base64.b64encode(chunk.audio_bytes).decode("ascii"),
+                "sample_rate": chunk.sample_rate,
+                "duration_ms": chunk.duration_ms,
+                "first_audio_ms": (
+                    int((asyncio.get_running_loop().time() - started) * 1000)
+                    if chunk_index == 0 else None
+                ),
+                "format": "pcm_s16le",
+            }
+            chunk_index += 1
+
+        if chunk_index == 0 and not truncated:
+            raise RuntimeError("Model produced no audio")
+
+        self._last_stream_summary = {
+            "chunk_count": chunk_index,
+            "duration_ms": total_duration_ms,
+            "truncated": truncated,
+            "warning": warning,
+        }
 
     async def _tts_select_engine(self, params, req_id):
         """Select the active TTS engine by ID."""
@@ -394,6 +465,7 @@ class RPCHandler:
 # ------------------------------------------------------------------
 LENGTH_HEADER = struct.Struct("!I")
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MiB safety cap
+TTS_SAFE_DURATION_ERROR = "TTS generation exceeded the safe duration"
 
 
 async def _read_message(reader):
@@ -501,13 +573,43 @@ class UnixSocketRPCServer:
                         await self._handler.dispatch(method, params, None)
                     continue
 
-                response = await self._handler.dispatch(method, params, req_id)
+                if method == "tts_generate_stream":
+                    try:
+                        async for chunk in self._handler.stream_tts(params):
+                            notification = {
+                                "jsonrpc": "2.0",
+                                "method": "tts_chunk",
+                                "params": {"request_id": req_id, **chunk},
+                            }
+                            await _write_message(
+                                writer,
+                                json.dumps(notification).encode("utf-8"),
+                            )
+                        summary = getattr(self._handler, "_last_stream_summary", {})
+                        response = _make_response(req_id, {
+                            "completed": True,
+                            **summary,
+                        })
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    except ValueError as exc:
+                        response = _make_error(req_id, INVALID_PARAMS, str(exc))
+                    except RuntimeError as exc:
+                        logger.warning("tts_generate_stream stopped: %s", exc)
+                        response = _make_error(req_id, RUNTIME_ERROR, str(exc))
+                    except Exception as exc:
+                        logger.exception("tts_generate_stream failed")
+                        response = _make_error(req_id, RUNTIME_ERROR, str(exc))
+                else:
+                    response = await self._handler.dispatch(method, params, req_id)
                 resp_bytes = json.dumps(
                     response, ensure_ascii=False
                 ).encode("utf-8")
                 await _write_message(writer, resp_bytes)
 
         except asyncio.CancelledError:
+            pass
+        except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
             logger.exception("Client handler error")

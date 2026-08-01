@@ -26,10 +26,10 @@ class SegmentationResult:
 
 
 # Sentence-ending punctuation patterns for Chinese and English
-SENTENCE_END_RE = re.compile(r'[。！？.!?\n](?=\s|$)')
-CLAUSE_PAUSE_RE = re.compile(r'[，、；：,;:](?=\s|$)')
+SENTENCE_END_RE = re.compile(r'[。！？.!?\n]+')
+CLAUSE_PAUSE_RE = re.compile(r'[，、；：,;:]+')
 # Natural break points within a long sentence
-SOFT_BREAK_RE = re.compile(r'[）\)」』】》"\'”’](?=\s|$)')
+SOFT_BREAK_RE = re.compile(r'[）\)」』】》"\'”’]+')
 
 
 def segment_text(

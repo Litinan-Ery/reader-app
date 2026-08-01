@@ -1,7 +1,25 @@
 # Reader App — 完整交接文档
 
 > 生成时间：2026-08-01
-> Git HEAD：4c9b599
+> Git 状态：使用 `git status --short --branch` 获取当前分支和工作树状态
+
+## 0. 2026-08-01 当前实际状态（以此节优先）
+
+本文件其余章节记录的是早期骨架阶段，部分“已完成/未验证”结论已经过时。
+当前工作树存在尚未提交的后续实现，实际基线为：
+
+- 已完成可更换声音样本的本地流式克隆朗读；默认使用
+  `spk_1781260470.wav`，支持 WAV/FLAC/AIFF/M4A/AAC/MP3，选择结果保存在本机。
+- TXT、Markdown、原生文本 PDF 已接入统一 `ContentSnapshot` 内容块流水线。
+- 已完成公开网页入口：非持久化 WKWebView 渲染，内置 Mozilla Readability
+  0.6.0 提取正文，生成不可变快照；本机/局域网地址会被拒绝。
+- 已完成开始、暂停、恢复、上一段、下一段、重试、语速、音量和退出。
+- 已为异常超长 TTS 生成设置文本长度安全上限；切段会中断旧请求且不会触发
+  `SIGPIPE` 终止应用。
+- Release 应用位于 `dist/Reader App.app`，仍依赖本工程 `.venv` 和本机模型缓存，
+  尚不是可迁移安装包。
+- 登录态 Chrome/飞书 Native Messaging、本地图片/图表视觉理解、声音档案创建、
+  60 分钟耐久测试和云端 TTS 仍未完成。
 
 ---
 
@@ -55,9 +73,9 @@
 |------|-----|
 | 仓库路径 | `/Users/hna/reader-app/.git` |
 | 分支 | `main` |
-| 提交数 | 7 commits |
+| 提交数 | 运行 `git rev-list --count HEAD` 获取 |
 | 远程仓库 | 无 (本地仓库) |
-| 最新提交 | `4c9b599` |
+| 最新提交 | 运行 `git log -1 --oneline` 获取 |
 
 ### .gitignore 内容
 

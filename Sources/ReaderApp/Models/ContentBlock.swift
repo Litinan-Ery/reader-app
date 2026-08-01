@@ -32,27 +32,43 @@ struct ContentBlock: Codable, Identifiable {
         switch type {
         case .heading:
             if let content = content {
-                return "Heading: \(content)"
+                return "标题。\(content)"
             }
-            return "Heading."
+            return "标题。"
         case .text:
             return content ?? ""
         case .list:
             guard let items = items else { return "" }
             return items.enumerated().map { i, item in
-                (ordered == true) ? "\(i + 1). \(item)" : "• \(item)"
-            }.joined(separator: ". ")
+                "第\(i + 1)项。\(item)"
+            }.joined(separator: "。")
         case .table:
-            guard let headers = headers, let rows = rows else { return "" }
-            var parts = headers.joined(separator: ", ") + ". "
-            for (i, row) in rows.enumerated() {
-                parts += "Row \(i + 1): " + row.joined(separator: ", ") + ". "
+            guard let rows = rows, !rows.isEmpty else {
+                guard let content, !content.isEmpty else { return "" }
+                return "表格。\(content)"
             }
-            return parts
+            let columnNames = headers ?? []
+            var parts = ["表格。列标题是：\(columnNames.joined(separator: "，"))。"]
+            for (rowIndex, row) in rows.enumerated() {
+                let cells = row.enumerated().map { columnIndex, value in
+                    let name = columnIndex < columnNames.count
+                        ? columnNames[columnIndex]
+                        : "第\(columnIndex + 1)列"
+                    return "\(name)：\(value)"
+                }
+                parts.append("第\(rowIndex + 1)行。\(cells.joined(separator: "，"))。")
+            }
+            return parts.joined()
         case .image:
-            return alt ?? "Image."
+            if let alt, !alt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "让我来看看。网页提供的图片说明是：\(alt)。"
+            }
+            return "让我来看看。这张图片暂时无法读取。"
         case .chart:
-            return alt ?? "Chart."
+            if let alt, !alt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "让我来看看。图表附带的说明是：\(alt)。"
+            }
+            return "让我来看看。这张图表暂时无法读取。"
         }
     }
 }
