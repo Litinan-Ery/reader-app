@@ -133,6 +133,9 @@ struct ThemeButton: View {
     var systemImage: String? = nil
     var customIcon: ReaderIconView.Kind? = nil
     var minWidth: CGFloat = 0
+    var width: CGFloat? = nil
+    var height: CGFloat = 30
+    var iconSize: CGFloat = 11
     var drawsBorder: Bool = true
     var isDisabled: Bool = false
     let action: () -> Void
@@ -143,7 +146,7 @@ struct ThemeButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let customIcon {
-                    ReaderIconView(kind: customIcon, size: 11)
+                    ReaderIconView(kind: customIcon, size: iconSize)
                         .foregroundStyle(foreground)
                 } else if let systemImage {
                     Image(systemName: systemImage)
@@ -154,10 +157,13 @@ struct ThemeButton: View {
                         .font(.system(size: 11, weight: kind == .neon ? .bold : .medium))
                 }
             }
-            .frame(maxWidth: kind == .sunset ? .infinity : nil)
-            .frame(minWidth: kind == .icon ? 30 : minWidth, minHeight: 30)
-            .padding(.horizontal, kind == .icon ? 0 : 10)
-            .background(backgroundView)
+            .frame(maxWidth: kind == .sunset ? .infinity : nil, maxHeight: .infinity)
+            .padding(.horizontal, horizontalPadding)
+            .frame(width: resolvedWidth, height: height)
+            .background {
+                backgroundView
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
             .overlay(
                 Group {
                     if drawsBorder {
@@ -165,17 +171,39 @@ struct ThemeButton: View {
                     }
                 }
             )
+            .overlay {
+                if kind == .neon {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.white.opacity(hover ? 0.40 : 0.28), lineWidth: 1)
+                        .padding(1)
+                }
+            }
             .foregroundStyle(foreground)
-            .shadow(color: glow, radius: kind == .neon ? (hover ? 14 : 8) : (hover ? 10 : 0))
-            .scaleEffect(isPressed ? 0.97 : 1)
+            .brightness(kind == .neon && hover ? 0.15 : 0)
+            .saturation(kind == .neon && hover ? 1.15 : 1)
+            .offset(y: kind == .neon && hover ? -1 : 0)
+            .shadow(color: glow, radius: kind == .neon ? (hover ? 24 : 16) : (hover ? 10 : 0))
+            .shadow(
+                color: kind == .neon ? ReaderTheme.neonEdge.opacity(hover ? 0.80 : 0.60) : .clear,
+                radius: kind == .neon ? (hover ? 8 : 4) : 0
+            )
         }
-        .buttonStyle(PlainButtonStyle())
-        .onHover { hover = $0 }
+        .buttonStyle(ThemePressButtonStyle())
+        .onHover { hover = isDisabled ? false : $0 }
         .disabled(isDisabled)
-        .opacity(isDisabled ? (kind == .neon ? 0.55 : 0.35) : 1)
+        .opacity(isDisabled ? (kind == .neon ? 0.55 : 0.65) : 1)
     }
 
-    @State private var isPressed = false
+    private var resolvedWidth: CGFloat? {
+        if let width { return width }
+        if kind == .icon { return 30 }
+        if minWidth > 0 { return minWidth }
+        return nil
+    }
+
+    private var horizontalPadding: CGFloat {
+        (kind == .icon || title == nil || width != nil) ? 0 : 10
+    }
 
     @ViewBuilder
     private var backgroundView: some View {
@@ -235,6 +263,13 @@ struct ThemeButton: View {
         case .ghost, .danger: return .clear
         case .icon: return ReaderTheme.pink.opacity(hover ? 0.18 : 0)
         }
+    }
+}
+
+private struct ThemePressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
     }
 }
 

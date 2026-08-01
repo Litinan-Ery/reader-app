@@ -1250,10 +1250,26 @@ struct ReaderView: View {
                 .opacity(model.canNavigateSegments ? 1 : 0.35)
 
             if isErrorState {
-                ThemeButton(kind: .neon, title: nil, systemImage: nil, customIcon: .retry, minWidth: 34) { model.retry() }
+                ThemeButton(
+                    kind: .neon,
+                    title: nil,
+                    systemImage: nil,
+                    customIcon: .retry,
+                    width: 40,
+                    height: 40,
+                    iconSize: 12
+                ) { model.retry() }
                     .help("重试")
             } else if model.isRunning && !model.isPaused {
-                ThemeButton(kind: .neon, title: nil, systemImage: nil, customIcon: .pause, minWidth: 34) { model.pause() }
+                ThemeButton(
+                    kind: .neon,
+                    title: nil,
+                    systemImage: nil,
+                    customIcon: .pause,
+                    width: 40,
+                    height: 40,
+                    iconSize: 12
+                ) { model.pause() }
                     .help("暂停")
             } else {
                 ThemeButton(
@@ -1261,7 +1277,9 @@ struct ReaderView: View {
                     title: nil,
                     systemImage: nil,
                     customIcon: .play,
-                    minWidth: 34,
+                    width: 40,
+                    height: 40,
+                    iconSize: 12,
                     isDisabled: playDisabled
                 ) { model.startOrResume() }
                 .help(isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"))
