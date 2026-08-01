@@ -1,0 +1,465 @@
+"""JSON-RPC 2.0 server over Unix domain socket.
+
+Provides the bridge between the macOS ReaderApp (Swift) and the Python
+backend (parsers, TTS engines, voice profiles). Uses a length-prefixed
+JSON protocol: 4-byte big-endian length header followed by JSON body.
+"""
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import signal
+import struct
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from backend.config import SOCKET_PATH
+from backend.parser.txt_parser import parse_txt, parse_txt_content
+from backend.parser.markdown_parser import parse_markdown, parse_markdown_content
+from backend.parser.text_segmenter import segment_text, segment_blocks
+from backend.tts.registry import TTSEngineRegistry
+from backend.tts.engine_base import TTSConfig
+
+logger = logging.getLogger("reader.server")
+
+# JSON-RPC 2.0 error codes (specification)
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+RUNTIME_ERROR = -32000
+
+
+def _make_response(req_id, result):
+    """Build a JSON-RPC 2.0 success response."""
+    return {
+        "jsonrpc": "2.0",
+        "result": result,
+        "id": req_id,
+    }
+
+
+def _make_error(req_id, code, message, data=None):
+    """Build a JSON-RPC 2.0 error response."""
+    err = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {
+        "jsonrpc": "2.0",
+        "error": err,
+        "id": req_id,
+    }
+
+
+def _guess_format(file_path):
+    """Guess file format from extension."""
+    ext = Path(file_path).suffix.lower()
+    if ext in (".md", ".markdown", ".mdown"):
+        return "markdown"
+    return "txt"
+
+
+class RPCHandler:
+    """Dispatches JSON-RPC method calls to backend functions."""
+
+    def __init__(self):
+        self._registry = None
+        self._registry_ready = False
+        self._shutdown_requested = False
+
+    # ------------------------------------------------------------------
+    # Engine lazy-init
+    # ------------------------------------------------------------------
+    async def _ensure_registry(self):
+        """Lazily initialize the TTS engine registry."""
+        if self._registry is not None and self._registry_ready:
+            return
+        if self._registry is None:
+            self._registry = TTSEngineRegistry()
+        try:
+            await self._registry.register_default_engines()
+            self._registry_ready = True
+            logger.info("TTS engine registry initialized")
+        except Exception as exc:
+            logger.error("Failed to init TTS registry: %s", exc)
+            self._registry_ready = False
+
+    # ------------------------------------------------------------------
+    # Dispatch
+    # ------------------------------------------------------------------
+    async def dispatch(self, method, params, req_id):
+        """Route a JSON-RPC method call and return a response dict."""
+        try:
+            if method == "parse_file":
+                return await self._parse_file(params, req_id)
+            elif method == "parse_content":
+                return await self._parse_content(params, req_id)
+            elif method == "segment_text":
+                return await self._segment_text(params, req_id)
+            elif method == "tts_status":
+                return await self._tts_status(params, req_id)
+            elif method == "tts_generate":
+                return await self._tts_generate(params, req_id)
+            elif method == "tts_select_engine":
+                return await self._tts_select_engine(params, req_id)
+            elif method == "status":
+                return await self._status(params, req_id)
+            elif method == "shutdown":
+                return await self._shutdown(params, req_id)
+            else:
+                return _make_error(
+                    req_id, METHOD_NOT_FOUND,
+                    "Method not found: %s" % method,
+                )
+        except Exception as exc:
+            logger.exception("Unhandled error in dispatch(%s)", method)
+            return _make_error(
+                req_id, INTERNAL_ERROR,
+                "Internal error: %s" % str(exc),
+            )
+
+    # ------------------------------------------------------------------
+    # Method handlers
+    # ------------------------------------------------------------------
+    async def _parse_file(self, params, req_id):
+        """Parse a file on disk into content blocks."""
+        file_path = params.get("file_path", "")
+        if not file_path:
+            return _make_error(req_id, INVALID_PARAMS, "Missing file_path")
+        fmt = params.get("format") or _guess_format(file_path)
+        try:
+            if fmt == "markdown":
+                blocks = parse_markdown(file_path)
+            else:
+                blocks = parse_txt(file_path)
+            return _make_response(req_id, {"blocks": blocks, "format": fmt})
+        except FileNotFoundError as exc:
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+        except Exception as exc:
+            logger.exception("parse_file failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _parse_content(self, params, req_id):
+        """Parse raw text content into blocks."""
+        content = params.get("content", "")
+        source_name = params.get("source_name", "inline")
+        fmt = params.get("format", "txt")
+        try:
+            if fmt == "markdown":
+                blocks = parse_markdown_content(content, source_name)
+            else:
+                blocks = parse_txt_content(content, source_name)
+            return _make_response(req_id, {"blocks": blocks, "format": fmt})
+        except Exception as exc:
+            logger.exception("parse_content failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _segment_text(self, params, req_id):
+        """Segment text into TTS-ready chunks."""
+        text = params.get("text", "")
+        block_index = params.get("block_index", 0)
+        if not text:
+            return _make_response(req_id, {"segments": [], "total_chars": 0})
+        try:
+            segments = segment_text(text, block_index)
+            seg_dicts = [
+                {
+                    "text": s.text,
+                    "index": s.index,
+                    "block_index": s.block_index,
+                    "is_sentence_end": s.is_sentence_end,
+                }
+                for s in segments
+            ]
+            chars = sum(len(s.text) for s in segments)
+            return _make_response(req_id, {
+                "segments": seg_dicts,
+                "total_chars": chars,
+            })
+        except Exception as exc:
+            logger.exception("segment_text failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_status(self, params, req_id):
+        """Report status of all TTS engines."""
+        try:
+            await self._ensure_registry()
+            if self._registry is None:
+                return _make_response(req_id, {"engines": [], "active": None})
+            engines = self._registry.list_engines()
+            active = None
+            eng_dicts = []
+            for eng in engines:
+                d = {
+                    "engine_id": eng.engine_id,
+                    "is_ready": eng.is_ready,
+                    "supports_streaming": eng.supports_streaming,
+                    "supports_voice_clone": eng.supports_voice_clone,
+                    "warm_latency_ms": eng.warm_latency_ms,
+                    "cold_latency_ms": eng.cold_latency_ms,
+                    "model_size_gb": eng.model_size_gb,
+                    "memory_usage_gb": eng.memory_usage_gb,
+                    "error": eng.error,
+                }
+                eng_dicts.append(d)
+                if eng.is_ready:
+                    active = eng.engine_id
+            return _make_response(req_id, {
+                "engines": eng_dicts,
+                "active": active,
+            })
+        except Exception as exc:
+            logger.exception("tts_status failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_generate(self, params, req_id):
+        """Generate TTS audio for a text segment."""
+        await self._ensure_registry()
+        if self._registry is None or not self._registry_ready:
+            return _make_error(req_id, RUNTIME_ERROR, "TTS engine not available")
+
+        engine = self._registry.get_active_engine()
+        if engine is None:
+            return _make_error(req_id, RUNTIME_ERROR, "No active TTS engine")
+
+        text = params.get("text", "")
+        voice_profile_id = params.get("voice_profile_id", "default")
+        speed = float(params.get("speed", 1.0))
+        sample_rate = int(params.get("sample_rate", 24000))
+
+        try:
+            config = TTSConfig(
+                text=text,
+                voice_profile_id=voice_profile_id,
+                speed=speed,
+                sample_rate=sample_rate,
+            )
+            chunks = []
+            total_ms = 0
+            async for chunk in engine.generate_stream(config):
+                if chunk.error:
+                    return _make_error(req_id, RUNTIME_ERROR, chunk.error)
+                chunks.append(chunk.audio_bytes)
+                total_ms += chunk.duration_ms
+                if chunk.is_final:
+                    break
+            audio_data = b"".join(chunks)
+            audio_b64 = base64.b64encode(audio_data).decode("ascii")
+            return _make_response(req_id, {
+                "audio_base64": audio_b64,
+                "sample_rate": sample_rate,
+                "duration_ms": total_ms,
+                "format": "wav",
+            })
+        except Exception as exc:
+            logger.exception("tts_generate failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_select_engine(self, params, req_id):
+        """Select the active TTS engine by ID."""
+        engine_id = params.get("engine_id", "")
+        if not engine_id:
+            return _make_error(req_id, INVALID_PARAMS, "Missing engine_id")
+        try:
+            await self._ensure_registry()
+            if self._registry is None:
+                return _make_error(req_id, RUNTIME_ERROR, "Registry not available")
+            ok = await self._registry.select_engine(engine_id)
+            return _make_response(req_id, {"selected": ok, "engine_id": engine_id})
+        except Exception as exc:
+            logger.exception("tts_select_engine failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _status(self, params, req_id):
+        """Return server health status."""
+        return _make_response(req_id, {
+            "server": "reader-backend",
+            "version": "0.1.0",
+            "pid": os.getpid(),
+            "socket": SOCKET_PATH,
+            "tts_ready": self._registry_ready,
+        })
+
+    async def _shutdown(self, params, req_id):
+        """Request graceful server shutdown."""
+        self._shutdown_requested = True
+        logger.info("Shutdown requested via RPC")
+        return _make_response(req_id, {"shutting_down": True})
+
+
+# ------------------------------------------------------------------
+# Length-prefixed protocol helpers
+# ------------------------------------------------------------------
+LENGTH_HEADER = struct.Struct("!I")
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MiB safety cap
+
+
+async def _read_message(reader):
+    """Read a length-prefixed message from the stream.
+
+    Returns the raw payload bytes or None on EOF / read error.
+    """
+    try:
+        header = await reader.readexactly(LENGTH_HEADER.size)
+    except asyncio.IncompleteReadError:
+        return None
+    length = LENGTH_HEADER.unpack(header)[0]
+    if length <= 0 or length > MAX_MESSAGE_BYTES:
+        logger.warning("Invalid message length: %d", length)
+        return None
+    try:
+        payload = await reader.readexactly(length)
+    except asyncio.IncompleteReadError:
+        return None
+    return payload
+
+
+async def _write_message(writer, payload):
+    """Write a length-prefixed message to the stream."""
+    header = LENGTH_HEADER.pack(len(payload))
+    writer.write(header + payload)
+    await writer.drain()
+
+
+# ------------------------------------------------------------------
+# Unix-socket server
+# ------------------------------------------------------------------
+class UnixSocketRPCServer:
+    """Async Unix-domain-socket JSON-RPC server."""
+
+    def __init__(self, socket_path=None):
+        self._socket_path = socket_path or SOCKET_PATH
+        self._server = None
+        self._handler = RPCHandler()
+        self._tasks = set()
+
+    @property
+    def shutdown_requested(self):
+        """Whether the server has been asked to shut down."""
+        return self._handler._shutdown_requested
+
+    async def start(self):
+        """Bind, listen, and begin accepting connections."""
+        sock_path = Path(self._socket_path)
+        if sock_path.exists():
+            sock_path.unlink()
+
+        self._server = await asyncio.start_unix_server(
+            self._handle_client,
+            path=self._socket_path,
+        )
+        sock_path.chmod(0o600)
+        logger.info("Server listening on %s", self._socket_path)
+
+    async def stop(self):
+        """Shut down the server gracefully."""
+        if self._handler._registry:
+            try:
+                await self._handler._registry.shutdown_all()
+            except Exception:
+                logger.exception("Error shutting down TTS registry")
+
+        if self._server:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+
+        sock_path = Path(self._socket_path)
+        if sock_path.exists():
+            sock_path.unlink()
+
+        logger.info("Server stopped")
+
+    async def _handle_client(self, reader, writer):
+        """Process one client connection."""
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
+        try:
+            while True:
+                payload = await _read_message(reader)
+                if payload is None:
+                    break
+
+                try:
+                    request = json.loads(payload.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    err_resp = _make_error(None, PARSE_ERROR,
+                                           "Parse error: %s" % exc)
+                    resp_bytes = json.dumps(err_resp).encode("utf-8")
+                    await _write_message(writer, resp_bytes)
+                    continue
+
+                method = request.get("method", "")
+                params = request.get("params", {})
+                req_id = request.get("id")
+
+                if req_id is None:
+                    if method:
+                        await self._handler.dispatch(method, params, None)
+                    continue
+
+                response = await self._handler.dispatch(method, params, req_id)
+                resp_bytes = json.dumps(
+                    response, ensure_ascii=False
+                ).encode("utf-8")
+                await _write_message(writer, resp_bytes)
+
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Client handler error")
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+            if task is not None and task in self._tasks:
+                self._tasks.discard(task)
+
+
+# ------------------------------------------------------------------
+# Entry point
+# ------------------------------------------------------------------
+def main():
+    """Start the JSON-RPC server with signal handling."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+
+    server = UnixSocketRPCServer()
+
+    async def _serve():
+        await server.start()
+
+        while not server.shutdown_requested:
+            await asyncio.sleep(0.5)
+
+        await server.stop()
+
+    def _signal_handler(sig, frame):
+        logger.info("Received signal %s, shutting down", sig)
+        server._handler._shutdown_requested = True
+
+    signal.signal(signal.SIGINT, _signal_handler)
+    signal.signal(signal.SIGTERM, _signal_handler)
+
+    try:
+        asyncio.run(_serve())
+    except KeyboardInterrupt:
+        logger.info("Keyboard interrupt, exiting")
+    except Exception:
+        logger.exception("Fatal error in main loop")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
