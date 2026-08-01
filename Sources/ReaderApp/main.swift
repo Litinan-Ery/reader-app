@@ -358,6 +358,13 @@ final class ReaderViewModel: ObservableObject {
         selectedVoiceSample?.fileName ?? ""
     }
 
+    var voiceSampleDisplayName: String {
+        guard let selectedVoiceSample else { return "尚未选择声音样本" }
+        return selectedVoiceSample.path == defaultVoiceReferencePath
+            ? "默认克隆音色"
+            : "自定义克隆音色"
+    }
+
     var preparedSegmentsCount: Int {
         preparedSegments.count
     }
@@ -1333,7 +1340,7 @@ struct ReaderView: View {
                             )
                             .shadow(color: ReaderTheme.pink.opacity(0.25), radius: 4)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(model.voiceSampleSummary)
+                            Text(model.voiceSampleDisplayName)
                                 .font(.system(size: 10, weight: .semibold))
                                 .lineLimit(1)
                             Text(model.voiceSampleFileName.isEmpty ? "3–120 秒 · 仅本机" : model.voiceSampleFileName)
