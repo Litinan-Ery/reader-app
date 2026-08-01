@@ -24,9 +24,15 @@
   冷路径 3848ms，PRD ≤6s）。
 - 新增工具：`benchmark_tts.py`（流式首块/p95/RTF/内存）、
   `benchmark_endurance.py`（60 分钟耐久：播放时钟、欠载检测、暂停/恢复/退出
-  计时、内存采样）、`benchmark_wer.py`（本地 whisper-small 字错率，含繁转简
-  与中文数字归一化）、`scripts/prepare_blind_eval.py`（盲评包生成，产物在
-  `.build/blind-eval/`）。
+  计时、内存采样）、`benchmark_duty_cycle.py`（模拟 App“预生成 3 段+播放排空”
+  真实占空比的持续测试，可加 `--clear-cache` 验证 MLX 缓存假设）、
+  `benchmark_wer.py`（本地 whisper-small 字错率，含繁转简与中文数字归一化）、
+  `scripts/prepare_blind_eval.py`（盲评包生成，产物在 `.build/blind-eval/`）。
+- 性能验收注意：**本机必须接通交流电源**。2026-08-01 晚实测发现机器处于
+  电池供电（60% 放电）时，M4 Max GPU 被限功率，持续生成 RTF 从交流电下的
+  ~0.5 退化到 ~1.1-1.3（2 倍级差异）；已排除内存泄漏（mlx_active 稳定
+  2.58GB）与 `mlx.clear_cache()` 无效。60 分钟耐久（100% 占空比）与 30 分钟
+  占空比测试均需在交流电下重新执行，当前电池模式数据不作验收结论。
 - Release 应用 `dist/Reader App.app`（约 644MB）已自包含：内嵌
   python-build-standalone 运行时与全部后端依赖，可选 `BUNDLE_MODEL=1`
   内嵌模型缓存；迁移到其他目录冒烟验证通过，不再依赖本工程 `.venv`。
