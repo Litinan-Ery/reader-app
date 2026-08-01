@@ -1247,7 +1247,6 @@ struct ReaderView: View {
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronLeft) { model.previousSegment() }
                 .help("上一节")
                 .disabled(!model.canNavigateSegments)
-                .opacity(model.canNavigateSegments ? 1 : 0.35)
 
             if isErrorState {
                 ThemeButton(
@@ -1288,12 +1287,10 @@ struct ReaderView: View {
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .close) { model.closeSession() }
                 .help("关闭")
                 .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
-                .opacity((!model.hasContent && !model.isRunning && !model.isPreparingSource) ? 0.35 : 1)
 
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronRight) { model.nextSegment() }
                 .help("下一节")
                 .disabled(!model.canNavigateSegments)
-                .opacity(model.canNavigateSegments ? 1 : 0.35)
 
             Rectangle()
                 .fill(ReaderTheme.border)
