@@ -299,6 +299,7 @@ private struct SliderGeometry: View {
 
 struct SunsetProgressBar: View {
     let progress: Double
+    var dimmed: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -315,10 +316,19 @@ struct SunsetProgressBar: View {
                         : ReaderTheme.sunset)
                     .frame(width: x, height: 3)
                     .shadow(color: ReaderTheme.orange.opacity(0.5), radius: 4)
+                    .opacity(dimmed ? 0.55 : 1)
                 Circle()
-                    .fill(progress >= 1 ? Color(red: 234/255, green: 255/255, blue: 207/255) : Color(red: 1, green: 217/255, blue: 168/255))
+                    .fill(dimmed
+                        ? Color(red: 1, green: 179/255, blue: 191/255)
+                        : (progress >= 1
+                            ? Color(red: 234/255, green: 255/255, blue: 207/255)
+                            : Color(red: 1, green: 217/255, blue: 168/255)))
                     .frame(width: 7, height: 7)
-                    .shadow(color: (progress >= 1 ? ReaderTheme.green : ReaderTheme.orange).opacity(0.8), radius: 4)
+                    .shadow(
+                        color: (dimmed ? ReaderTheme.pink
+                            : (progress >= 1 ? ReaderTheme.green : ReaderTheme.orange)).opacity(0.8),
+                        radius: 4
+                    )
                     .offset(x: x - 3.5, y: -2)
             }
         }

@@ -313,6 +313,23 @@ final class ReaderViewModel: ObservableObject {
         status = "已暂停，音频缓冲已保留"
     }
 
+    /// 停止朗读但保留当前会话与内容（用于错误态"停止"）。
+    func stopReading() {
+        cancelActiveRun()
+        playbackEngine.stop()
+        isRunning = false
+        isPaused = false
+        status = "已停止朗读"
+    }
+
+    var voiceSampleFileName: String {
+        selectedVoiceSample?.fileName ?? ""
+    }
+
+    var preparedSegmentsCount: Int {
+        preparedSegments.count
+    }
+
     func updateSpeed(_ value: Double) {
         speed = value
         playbackEngine.setSpeed(Float(value))
@@ -970,6 +987,12 @@ struct ReaderView: View {
             || model.status.contains("不可用") || model.status.contains("无法")
     }
     private var progressText: String { String(format: "%.0f%%", model.progress * 100) }
+
+    private var segmentLabel: String {
+        if !model.hasContent { return "等待开始" }
+        if isCompleted { return "共 \(model.preparedSegmentsCount) 段" }
+        return model.segmentPosition.isEmpty ? "—" : model.segmentPosition
+    }
     private var playDisabled: Bool {
         !model.hasContent || !model.hasVoiceSample || model.isPreparingSource
             || (model.isRunning && !model.isPaused)
@@ -997,16 +1020,11 @@ struct ReaderView: View {
 
             VStack(spacing: 7) {
                 chromeBar
-                if isEmptyState {
-                    emptyHero
-                    footerBar
-                } else {
-                    sourceGroup
-                    progressBlock
-                    transportRow
-                    bottomGrid
-                    footerBar
-                }
+                sourceGroup
+                progressBlock
+                transportRow
+                bottomGrid
+                footerBar
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 9)
@@ -1066,21 +1084,21 @@ struct ReaderView: View {
                             ),
                             in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                         )
-                    Text(model.selectedDocument)
+                    Text(model.hasContent ? model.selectedDocument : "尚未选择内容")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(isEmptyState ? ReaderTheme.muted : ReaderTheme.text)
+                        .foregroundStyle(model.hasContent ? ReaderTheme.text : ReaderTheme.muted)
                         .lineLimit(1)
                     if isCompleted {
                         TagBadge(text: "完成", systemImage: "checkmark", color: ReaderTheme.green)
                     } else if isErrorState {
                         TagBadge(text: "错误", systemImage: "exclamationmark.triangle.fill", color: ReaderTheme.pink)
-                    } else if isEmptyState {
+                    } else if !model.hasContent {
                         TagBadge(text: "idle", color: ReaderTheme.muted)
                     } else {
                         TagBadge(text: "chromeTab", color: ReaderTheme.cyan)
                     }
                     Spacer(minLength: 4)
-                    Text(model.segmentPosition.isEmpty ? (isEmptyState ? "等待开始" : "—") : model.segmentPosition)
+                    Text(segmentLabel)
                         .font(.system(size: 9.5))
                         .foregroundStyle(ReaderTheme.muted)
                         .monospacedDigit()
@@ -1148,7 +1166,7 @@ struct ReaderView: View {
                     .foregroundStyle(ReaderTheme.dim)
                     .monospacedDigit()
             }
-            SunsetProgressBar(progress: model.progress)
+            SunsetProgressBar(progress: model.progress, dimmed: isErrorState)
         }
     }
 
@@ -1159,7 +1177,11 @@ struct ReaderView: View {
             ThemeButton(kind: .icon, systemImage: "chevron.left", isDisabled: !model.canNavigateSegments) {
                 model.previousSegment()
             }
-            if model.isRunning && !model.isPaused {
+            if isErrorState {
+                ThemeButton(kind: .neon, title: "重试", systemImage: "arrow.clockwise", minWidth: 64) {
+                    model.retry()
+                }
+            } else if model.isRunning && !model.isPaused {
                 ThemeButton(kind: .neon, title: "暂停", systemImage: "pause.fill", minWidth: 64) {
                     model.pause()
                 }
@@ -1179,8 +1201,14 @@ struct ReaderView: View {
                 .fill(ReaderTheme.border)
                 .frame(width: 1, height: 15)
                 .padding(.horizontal, 4)
-            ThemeButton(kind: .glass, title: "重试", systemImage: "arrow.clockwise", isDisabled: retryDisabled) {
-                model.retry()
+            if isErrorState {
+                ThemeButton(kind: .glass, title: "停止", systemImage: "stop.fill") {
+                    model.stopReading()
+                }
+            } else {
+                ThemeButton(kind: .glass, title: "重试", systemImage: "arrow.clockwise", isDisabled: retryDisabled) {
+                    model.retry()
+                }
             }
             Spacer()
             ThemeButton(kind: .ghost, title: "关闭", systemImage: "xmark") { model.closeSession() }
@@ -1215,10 +1243,11 @@ struct ReaderView: View {
                             Text(model.voiceSampleSummary)
                                 .font(.system(size: 10, weight: .semibold))
                                 .lineLimit(1)
-                            Text("3–120 秒 · 仅本机")
+                            Text(model.voiceSampleFileName.isEmpty ? "3–120 秒 · 仅本机" : model.voiceSampleFileName)
                                 .font(.system(size: 8))
                                 .foregroundStyle(ReaderTheme.muted)
                                 .monospacedDigit()
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         ThemeButton(kind: .glass, title: "更换", isDisabled: model.isRunning) {
@@ -1283,37 +1312,6 @@ struct ReaderView: View {
         }
         .font(.system(size: 8.5))
         .foregroundStyle(ReaderTheme.muted)
-    }
-
-    // MARK: - Empty hero
-
-    private var emptyHero: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            SunsetSun()
-            Text("开始朗读")
-                .font(.system(size: 16, weight: .bold))
-                .kerning(0.8)
-                .foregroundStyle(ReaderTheme.sunsetText)
-            Text("选择文档、粘贴网页链接，\n或从 Chrome 发送当前页 / 选中文字")
-                .font(.system(size: 10))
-                .foregroundStyle(ReaderTheme.muted)
-                .multilineTextAlignment(.center)
-                .lineSpacing(4)
-            HStack(spacing: 6) {
-                Text("⌘ 读取网页")
-                Text("⇧⌥R 朗读当前页")
-                Text("⇧⌥E 朗读选中")
-            }
-            .font(.system(size: 8.5))
-            .foregroundStyle(ReaderTheme.dim)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(ReaderTheme.panel.opacity(0.3), in: Capsule())
-            .overlay(Capsule().stroke(ReaderTheme.border, lineWidth: 1))
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Error toast

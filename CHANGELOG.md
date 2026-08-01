@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.0-alpha.6] - 2026-08-01
+
+- UI refinement vs v7 design:
+  - Remove the empty hero state: the full layout always renders (idle tag +
+    "尚未选择内容" when nothing is loaded).
+  - Error state matches the design: primary neon "重试" button, extra glass
+    "停止" action (new stopReading()), progress dimmed with pink tail dot.
+  - Completed state: docline shows "共 N 段" instead of the current segment.
+  - Voice card shows the actual reference file name (e.g. spk_1781260470.wav).
+
 ## [0.1.0-alpha.5] - 2026-08-01
 
 - Final UI (PRD: 界面设计规范 v7 · City Pop × Tokyo Night):
