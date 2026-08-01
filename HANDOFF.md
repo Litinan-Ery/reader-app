@@ -48,9 +48,17 @@
   （PRD ≤5s，交流电下复测）。视觉基准 `benchmark_vision.py`，合成图必须用
   真实中文字体（Hiragino Sans GB），此前 0% 是测试图字体损坏所致。
   依赖：本机 Ollama 运行且已拉取 `minicpm-v4.6:q8_0`。
-- 未完成：登录态 Chrome/飞书 Native Messaging、macOS Vision OCR 接入、
-  声音档案创建流程、Fish Audio 云端 TTS、1.7B 高品质模式、完整验收清单
-  （60 分钟耐久报告待交流电复测）。
+- Chrome 扩展已实现（P2）：`extension/` 目录（MV3：activeTab/scripting/
+  contextMenus/nativeMessaging；工具栏/右键/快捷键 Alt+Shift+R|E）；
+  `extension/native_host/reader_native_host.py`（stdlib-only，Schema+长度
+  校验，原子写入 `~/.reader/incoming/snapshot.json`）；
+  `scripts/install_chrome_host.sh <扩展ID>` 注册 host；
+  App 轮询监听 incoming 快照并自动朗读（chromeTab/selection 来源）。
+  端到端冒烟通过：host→快照文件→App 自动接收→播放完成。扩展尚未在
+  Chrome 实机加载验证（需用户按 extension/README.md 加载并测试飞书页面）。
+- 未完成：macOS Vision OCR 接入、Chrome 实机验收（飞书/SPA/选中文字延迟
+  1s/1.5s）、声音档案创建流程、Fish Audio 云端 TTS、1.7B 高品质模式、
+  完整验收清单（60 分钟耐久报告待交流电复测）。
 
 ---
 

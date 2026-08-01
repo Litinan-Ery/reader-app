@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.0-alpha.4] - 2026-08-01
+
+- Chrome extension (MV3) + native messaging host (P2):
+  - `extension/manifest.json`: activeTab / scripting / contextMenus /
+    nativeMessaging only; toolbar action, right-click "朗读选中文字",
+    Alt+Shift+R (page) / Alt+Shift+E (selection) shortcuts.
+  - `extension/content_extract.js`: self-contained text-only snapshot
+    extraction (headings/text/lists/tables/images with URL+alt; noise
+    filtering; virtualized-document fallback); no HTML ever leaves the page.
+  - `extension/background.js`: service worker wiring commands -> extraction ->
+    native messaging.
+  - `extension/native_host/reader_native_host.py`: stdlib-only host; validates
+    schema + length limits (blocks <= 2000, block <= 12k chars, total <= 1M,
+    http(s) images only), atomic write to ~/.reader/incoming/snapshot.json.
+  - `scripts/install_chrome_host.sh <extension-id>` registers the host with
+    Chrome.
+  - App: polls ~/.reader/incoming/snapshot.json and auto-starts reading when
+    idle (source chromeTab / selection; "让我来看看" vision chain applies to
+    incoming image blocks).
+  - Tests: 9 new native-host tests (frame protocol, schema, limits,
+    malicious URL); 24 total pass. End-to-end smoke: host -> snapshot file ->
+    app auto-read -> playback completed.
+
 ## [0.1.0-alpha.3] - 2026-08-01
 
 - Vision chain (PRD: local Ollama minicpm-v4.6):

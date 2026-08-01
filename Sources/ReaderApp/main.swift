@@ -56,6 +56,8 @@ final class ReaderViewModel: ObservableObject {
 
     private let rpcClient = PythonRPCClient()
     private let playbackEngine = PlaybackEngine()
+    private var incomingWatcher: DispatchSourceTimer?
+    private var lastIncomingSnapshotStamp: (mtime: TimeInterval, size: Int)?
     @MainActor private lazy var webPageExtractor = WebPageExtractor()
     private let generationQueue = DispatchQueue(
         label: "com.readerapp.generation",
@@ -95,6 +97,7 @@ final class ReaderViewModel: ObservableObject {
                 NSApplication.shared.terminate(nil)
             }
         }
+        startIncomingSnapshotWatcher()
         launchBackend()
         confirmBackendReadiness()
         if let initialSource = CommandLine.arguments.dropFirst().first {
@@ -326,6 +329,8 @@ final class ReaderViewModel: ObservableObject {
     }
 
     func shutdown() {
+        incomingWatcher?.cancel()
+        incomingWatcher = nil
         cancelActiveRun()
         playbackEngine.stop()
         DispatchQueue.global(qos: .utility).async {
@@ -806,6 +811,89 @@ final class ReaderViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Chrome incoming snapshot watcher
+
+    /// Polls ~/.reader/incoming/snapshot.json written by the Chrome native
+    /// messaging host and auto-starts reading when the app is idle.
+    private func startIncomingSnapshotWatcher() {
+        let path = NSHomeDirectory() + "/.reader/incoming/snapshot.json"
+        let queue = DispatchQueue(label: "com.readerapp.incoming", qos: .utility)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 1.5)
+        timer.setEventHandler { [weak self] in
+            self?.checkIncomingSnapshot(path: path)
+        }
+        timer.resume()
+        incomingWatcher = timer
+    }
+
+    private func checkIncomingSnapshot(path: String) {
+        let url = URL(fileURLWithPath: path)
+        guard
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+            let mtime = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970,
+            let size = attributes[.size] as? Int
+        else { return }
+        let stamp = (mtime, size)
+        if let last = lastIncomingSnapshotStamp, last == stamp { return }
+        lastIncomingSnapshotStamp = stamp
+
+        guard
+            let data = try? Data(contentsOf: url),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let rawBlocks = object["blocks"] as? [[String: Any]],
+            !rawBlocks.isEmpty
+        else { return }
+
+        do {
+            let blockData = try JSONSerialization.data(withJSONObject: rawBlocks)
+            let blocks = try JSONDecoder().decode([ContentBlock].self, from: blockData)
+            guard blocks.contains(where: {
+                !$0.spokenText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) else { return }
+            let source = object["source"] as? String ?? "chromeTab"
+            let snapshot = SnapshotBuilder.make(
+                title: object["title"] as? String,
+                sourceURL: object["url"] as? String,
+                language: object["language"] as? String ?? "und",
+                blocks: blocks
+            )
+            DispatchQueue.main.async { [weak self] in
+                self?.handleIncomingSnapshot(snapshot, source: source)
+            }
+        } catch {
+            if smokeTestEnabled {
+                smokeLog("[smoke] incoming snapshot decode failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func handleIncomingSnapshot(_ snapshot: ContentSnapshot, source: String) {
+        guard !isRunning, !isPreparingSource else {
+            status = "已收到 Chrome 内容，但当前正在播放；请先“关闭”再接收"
+            return
+        }
+        let label = source == "selection" ? "Chrome 选中文字" : "Chrome 当前页"
+        contentSnapshot = snapshot
+        hasContent = true
+        selectedDocument = label + "：" + (snapshot.title ?? snapshot.sourceUrl ?? "未命名内容")
+        canNavigateSegments = false
+        segmentPosition = ""
+        progress = 0
+        firstAudioMs = nil
+        generationSpeed = nil
+        isPreparingSource = false
+        if smokeTestEnabled {
+            smokeLog("[smoke] incoming snapshot: \(label) blocks=\(snapshot.blocks.count)")
+        }
+        guard let voiceSample = selectedVoiceSample else {
+            status = "已从 Chrome 接收内容，请先选择声音样本"
+            return
+        }
+        status = "已从 Chrome 接收内容，开始朗读"
+        beginReading(snapshot: snapshot, startAt: 0, voiceSample: voiceSample)
     }
 
     private func waitForBackend(runID: UUID? = nil) throws {
