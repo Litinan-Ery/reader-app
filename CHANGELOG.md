@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.0-alpha.9] - 2026-08-02
+
+- PRD: transport button order fixed as 上一节 → 播放/暂停 → 关闭 → 下一节
+  (重试/退出 move to the right side); icons specified as CSS/vector drawn.
+- UI design v8: pure-CSS hand-drawn icons (play/pause/close/chevrons/retry/
+  power/globe/folder/doc/waveform/speaker/check/alert), new transport order.
+- SwiftUI: new ReaderIconView draws the same icons with Paths (foreground-
+  tinted, stroke 1.5); ReaderView transport row reordered per PRD; SF Symbols
+  removed from transport/source/voice/tuning/toast; tooltips added.
+
 ## [0.1.0-alpha.8] - 2026-08-01
 
 - Fix: restore visible status feedback in the source group (loading / success /

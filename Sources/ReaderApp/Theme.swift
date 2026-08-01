@@ -218,7 +218,7 @@ struct ThemeButton: View {
 // MARK: - Sunset slider
 
 struct SunsetSlider: View {
-    let icon: String
+    let icon: ReaderIconView.Kind
     let label: String
     let value: Double
     let range: ClosedRange<Double>
@@ -227,8 +227,7 @@ struct SunsetSlider: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 10))
+            ReaderIconView(kind: icon, size: 10)
                 .foregroundStyle(ReaderTheme.muted)
                 .frame(width: 14)
             Text(label)
@@ -359,11 +358,14 @@ struct BookmarkBar: View {
 struct TagBadge: View {
     let text: String
     var systemImage: String? = nil
+    var icon: ReaderIconView.Kind? = nil
     var color: Color = ReaderTheme.cyan
 
     var body: some View {
         HStack(spacing: 3) {
-            if let systemImage {
+            if let icon {
+                ReaderIconView(kind: icon, size: 8).foregroundStyle(color)
+            } else if let systemImage {
                 Image(systemName: systemImage).font(.system(size: 8, weight: .bold))
             }
             Text(text)
@@ -396,5 +398,196 @@ struct SunsetSun: View {
                 .frame(width: 84, height: 84)
         }
         .frame(width: 96, height: 96)
+    }
+}
+
+// MARK: - CSS-style hand-drawn icons (stroke 1.5, foreground-tinted)
+
+struct ReaderIconView: View {
+    enum Kind {
+        case play, pause, stop, chevronLeft, chevronRight, close, retry, power
+        case globe, folder, doc, waveform, speaker, check, alert
+    }
+
+    let kind: Kind
+    var size: CGFloat = 12
+    var line: CGFloat = 1.5
+
+    var body: some View {
+        ZStack {
+            switch kind {
+            case .play:
+                Path { p in
+                    p.move(to: CGPoint(x: size * 0.28, y: size * 0.12))
+                    p.addLine(to: CGPoint(x: size * 0.28, y: size * 0.88))
+                    p.addLine(to: CGPoint(x: size * 0.9, y: size * 0.5))
+                    p.closeSubpath()
+                }
+                .fill(.foreground)
+            case .pause:
+                HStack(spacing: size * 0.22) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(.foreground)
+                        .frame(width: max(2, size * 0.24), height: size * 0.78)
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(.foreground)
+                        .frame(width: max(2, size * 0.24), height: size * 0.78)
+                }
+            case .stop:
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(.foreground)
+                    .frame(width: size * 0.62, height: size * 0.62)
+            case .chevronLeft:
+                Path { p in
+                    p.move(to: CGPoint(x: size * 0.62, y: size * 0.15))
+                    p.addLine(to: CGPoint(x: size * 0.28, y: size * 0.5))
+                    p.addLine(to: CGPoint(x: size * 0.62, y: size * 0.85))
+                }
+                .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+            case .chevronRight:
+                Path { p in
+                    p.move(to: CGPoint(x: size * 0.38, y: size * 0.15))
+                    p.addLine(to: CGPoint(x: size * 0.72, y: size * 0.5))
+                    p.addLine(to: CGPoint(x: size * 0.38, y: size * 0.85))
+                }
+                .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+            case .close:
+                Path { p in
+                    p.move(to: CGPoint(x: size * 0.15, y: size * 0.15))
+                    p.addLine(to: CGPoint(x: size * 0.85, y: size * 0.85))
+                    p.move(to: CGPoint(x: size * 0.85, y: size * 0.15))
+                    p.addLine(to: CGPoint(x: size * 0.15, y: size * 0.85))
+                }
+                .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+            case .retry:
+                ZStack {
+                    Path { p in
+                        p.addArc(
+                            center: CGPoint(x: size * 0.5, y: size * 0.52),
+                            radius: size * 0.36,
+                            startAngle: .degrees(-90),
+                            endAngle: .degrees(130),
+                            clockwise: false
+                        )
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.62, y: size * 0.1))
+                        p.addLine(to: CGPoint(x: size * 0.9, y: size * 0.14))
+                        p.addLine(to: CGPoint(x: size * 0.74, y: size * 0.34))
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                }
+            case .power:
+                ZStack {
+                    Path { p in
+                        p.addArc(
+                            center: CGPoint(x: size * 0.5, y: size * 0.56),
+                            radius: size * 0.36,
+                            startAngle: .degrees(115),
+                            endAngle: .degrees(425),
+                            clockwise: false
+                        )
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.5, y: size * 0.06))
+                        p.addLine(to: CGPoint(x: size * 0.5, y: size * 0.46))
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                }
+            case .globe:
+                ZStack {
+                    Circle().stroke(.foreground, lineWidth: line)
+                    Path { p in
+                        p.addEllipse(in: CGRect(x: size * 0.16, y: size * 0.34, width: size * 0.68, height: size * 0.32))
+                    }
+                    .stroke(.foreground, lineWidth: line)
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.5, y: size * 0.08))
+                        p.addLine(to: CGPoint(x: size * 0.5, y: size * 0.92))
+                    }
+                    .stroke(.foreground, lineWidth: line)
+                }
+            case .folder:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .stroke(.foreground, lineWidth: line)
+                        .frame(width: size * 0.92, height: size * 0.66)
+                        .offset(y: size * 0.18)
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.04, y: size * 0.2))
+                        p.addLine(to: CGPoint(x: size * 0.04, y: size * 0.06))
+                        p.addLine(to: CGPoint(x: size * 0.44, y: size * 0.06))
+                        p.addLine(to: CGPoint(x: size * 0.56, y: size * 0.2))
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineJoin: .round))
+                }
+            case .doc:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .stroke(.foreground, lineWidth: line)
+                        .frame(width: size * 0.72, height: size * 0.92)
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.72, y: size * 0.06))
+                        p.addLine(to: CGPoint(x: size * 0.72, y: size * 0.32))
+                        p.addLine(to: CGPoint(x: size * 0.46, y: size * 0.32))
+                        p.addLine(to: CGPoint(x: size * 0.46, y: size * 0.06))
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineJoin: .round))
+                }
+            case .waveform:
+                HStack(spacing: size * 0.14) {
+                    RoundedRectangle(cornerRadius: 1).fill(.foreground).frame(width: max(2, size * 0.2), height: size * 0.5)
+                    RoundedRectangle(cornerRadius: 1).fill(.foreground).frame(width: max(2, size * 0.2), height: size * 0.92)
+                    RoundedRectangle(cornerRadius: 1).fill(.foreground).frame(width: max(2, size * 0.2), height: size * 0.5)
+                }
+            case .speaker:
+                ZStack {
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.06, y: size * 0.3))
+                        p.addLine(to: CGPoint(x: size * 0.06, y: size * 0.7))
+                        p.addLine(to: CGPoint(x: size * 0.34, y: size * 0.7))
+                        p.addLine(to: CGPoint(x: size * 0.6, y: size * 0.92))
+                        p.addLine(to: CGPoint(x: size * 0.6, y: size * 0.08))
+                        p.addLine(to: CGPoint(x: size * 0.34, y: size * 0.3))
+                        p.closeSubpath()
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineJoin: .round))
+                    Path { p in
+                        p.addArc(center: CGPoint(x: size * 0.72, y: size * 0.5), radius: size * 0.22, startAngle: .degrees(-50), endAngle: .degrees(50), clockwise: false)
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                }
+            case .check:
+                Path { p in
+                    p.move(to: CGPoint(x: size * 0.08, y: size * 0.55))
+                    p.addLine(to: CGPoint(x: size * 0.38, y: size * 0.85))
+                    p.addLine(to: CGPoint(x: size * 0.92, y: size * 0.15))
+                }
+                .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+            case .alert:
+                ZStack {
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.5, y: size * 0.06))
+                        p.addLine(to: CGPoint(x: size * 0.92, y: size * 0.92))
+                        p.addLine(to: CGPoint(x: size * 0.08, y: size * 0.92))
+                        p.closeSubpath()
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineJoin: .round))
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.5, y: size * 0.36))
+                        p.addLine(to: CGPoint(x: size * 0.5, y: size * 0.62))
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    Circle()
+                        .fill(.foreground)
+                        .frame(width: max(1.5, line), height: max(1.5, line))
+                        .offset(y: size * 0.3)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

@@ -1073,8 +1073,7 @@ struct ReaderView: View {
             VStack(spacing: 6) {
                 HStack(spacing: 7) {
                     BookmarkBar()
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 10, weight: .semibold))
+                    ReaderIconView(kind: .doc, size: 10)
                         .foregroundStyle(ReaderTheme.pinkSoft)
                         .frame(width: 17, height: 17)
                         .background(
@@ -1089,9 +1088,9 @@ struct ReaderView: View {
                         .foregroundStyle(model.hasContent ? ReaderTheme.text : ReaderTheme.muted)
                         .lineLimit(1)
                     if isCompleted {
-                        TagBadge(text: "完成", systemImage: "checkmark", color: ReaderTheme.green)
+                        TagBadge(text: "完成", systemImage: nil, icon: .check, color: ReaderTheme.green)
                     } else if isErrorState {
-                        TagBadge(text: "错误", systemImage: "exclamationmark.triangle.fill", color: ReaderTheme.pink)
+                        TagBadge(text: "错误", systemImage: nil, icon: .alert, color: ReaderTheme.pink)
                     } else if !model.hasContent {
                         TagBadge(text: "idle", color: ReaderTheme.muted)
                     } else {
@@ -1107,8 +1106,7 @@ struct ReaderView: View {
                 HStack(spacing: 7) {
                     // URL group: input + attached submit button
                     HStack(spacing: 0) {
-                        Image(systemName: "globe")
-                            .font(.system(size: 11))
+                        ReaderIconView(kind: .globe, size: 11)
                             .foregroundStyle(Color(red: 232/255, green: 169/255, blue: 184/255))
                             .padding(.leading, 9)
                         TextField("粘贴公开网页链接（https://…）", text: $model.webURLText)
@@ -1124,7 +1122,7 @@ struct ReaderView: View {
                         ThemeButton(
                             kind: .sunset,
                             title: "读取网页",
-                            systemImage: "arrow.right",
+                            systemImage: nil,
                             drawsBorder: false,
                             isDisabled: model.webURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || model.isRunning || model.isPreparingSource
@@ -1142,9 +1140,10 @@ struct ReaderView: View {
                     ThemeButton(
                         kind: .sunset,
                         title: "选择文档…",
-                        systemImage: "folder",
+                        systemImage: nil,
                         isDisabled: model.isRunning || model.isPreparingSource
                     ) { model.selectDocument() }
+                    .overlay(ReaderIconView(kind: .folder, size: 11))
                 }
 
                 // 状态反馈：加载中 / 成功 / 失败 / 空闲提示始终可见
@@ -1182,45 +1181,63 @@ struct ReaderView: View {
 
     private var transportRow: some View {
         HStack(spacing: 6) {
-            ThemeButton(kind: .icon, systemImage: "chevron.left", isDisabled: !model.canNavigateSegments) {
-                model.previousSegment()
-            }
+            // PRD 固定顺序：上一节 → 播放/暂停 → 关闭 → 下一节
+            ThemeButton(kind: .icon, systemImage: nil) { model.previousSegment() }
+                .help("上一节")
+                .overlay(ReaderIconView(kind: .chevronLeft, size: 13))
+                .disabled(!model.canNavigateSegments)
+                .opacity(model.canNavigateSegments ? 1 : 0.35)
+
             if isErrorState {
-                ThemeButton(kind: .neon, title: "重试", systemImage: "arrow.clockwise", minWidth: 64) {
-                    model.retry()
-                }
+                ThemeButton(kind: .neon, title: nil, systemImage: nil, minWidth: 34) { model.retry() }
+                    .help("重试")
+                    .overlay(ReaderIconView(kind: .retry, size: 13).foregroundStyle(ReaderTheme.bg))
             } else if model.isRunning && !model.isPaused {
-                ThemeButton(kind: .neon, title: "暂停", systemImage: "pause.fill", minWidth: 64) {
-                    model.pause()
-                }
+                ThemeButton(kind: .neon, title: nil, systemImage: nil, minWidth: 34) { model.pause() }
+                    .help("暂停")
+                    .overlay(ReaderIconView(kind: .pause, size: 12).foregroundStyle(ReaderTheme.bg))
             } else {
                 ThemeButton(
                     kind: .neon,
-                    title: isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"),
-                    systemImage: "play.fill",
-                    minWidth: 64,
+                    title: nil,
+                    systemImage: nil,
+                    minWidth: 34,
                     isDisabled: playDisabled
                 ) { model.startOrResume() }
+                .help(isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"))
+                .overlay(ReaderIconView(kind: .play, size: 12).foregroundStyle(ReaderTheme.bg))
             }
-            ThemeButton(kind: .icon, systemImage: "chevron.right", isDisabled: !model.canNavigateSegments) {
-                model.nextSegment()
-            }
+
+            ThemeButton(kind: .icon, systemImage: nil) { model.closeSession() }
+                .help("关闭")
+                .overlay(ReaderIconView(kind: .close, size: 11))
+                .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
+                .opacity((!model.hasContent && !model.isRunning && !model.isPreparingSource) ? 0.35 : 1)
+
+            ThemeButton(kind: .icon, systemImage: nil) { model.nextSegment() }
+                .help("下一节")
+                .overlay(ReaderIconView(kind: .chevronRight, size: 13))
+                .disabled(!model.canNavigateSegments)
+                .opacity(model.canNavigateSegments ? 1 : 0.35)
+
             Rectangle()
                 .fill(ReaderTheme.border)
                 .frame(width: 1, height: 15)
                 .padding(.horizontal, 4)
             if isErrorState {
-                ThemeButton(kind: .glass, title: "停止", systemImage: "stop.fill") {
+                ThemeButton(kind: .glass, title: "停止", systemImage: nil) {
                     model.stopReading()
                 }
+                .overlay(ReaderIconView(kind: .stop, size: 9))
             } else {
-                ThemeButton(kind: .glass, title: "重试", systemImage: "arrow.clockwise", isDisabled: retryDisabled) {
+                ThemeButton(kind: .glass, title: "重试", systemImage: nil, isDisabled: retryDisabled) {
                     model.retry()
                 }
+                .overlay(ReaderIconView(kind: .retry, size: 11))
             }
             Spacer()
-            ThemeButton(kind: .ghost, title: "关闭", systemImage: "xmark") { model.closeSession() }
-            ThemeButton(kind: .danger, title: "退出", systemImage: "power") { model.quit() }
+            ThemeButton(kind: .danger, title: "退出", systemImage: nil) { model.quit() }
+                .overlay(ReaderIconView(kind: .power, size: 11))
         }
     }
 
@@ -1235,8 +1252,7 @@ struct ReaderView: View {
                         .kerning(1.6)
                         .foregroundStyle(ReaderTheme.muted)
                     HStack(spacing: 7) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 11))
+                        ReaderIconView(kind: .waveform, size: 11)
                             .foregroundStyle(ReaderTheme.pinkSoft)
                             .frame(width: 22, height: 22)
                             .background(
@@ -1273,14 +1289,14 @@ struct ReaderView: View {
                         .foregroundStyle(ReaderTheme.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     SunsetSlider(
-                        icon: "speaker.wave.2",
+                        icon: .speaker,
                         label: "语速",
                         value: model.speed,
                         range: 0.5...2.0,
                         display: String(format: "%.1f×", model.speed)
                     ) { model.updateSpeed($0) }
                     SunsetSlider(
-                        icon: "speaker.wave.2",
+                        icon: .speaker,
                         label: "音量",
                         value: model.volume,
                         range: 0...1,
@@ -1326,8 +1342,7 @@ struct ReaderView: View {
 
     private var errorToast: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13))
+            ReaderIconView(kind: .alert, size: 13)
                 .foregroundStyle(ReaderTheme.pink)
             Text(model.status)
                 .font(.system(size: 10))
