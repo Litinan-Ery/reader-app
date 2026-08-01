@@ -1356,6 +1356,7 @@ struct ReaderView: View {
                     }
                 }
                 .padding(9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             GlassPanel {
                 VStack(spacing: 5) {
@@ -1380,6 +1381,7 @@ struct ReaderView: View {
                     ) { model.updateVolume($0) }
                 }
                 .padding(9)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minHeight: 100, maxHeight: 100)
