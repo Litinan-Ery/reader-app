@@ -30,8 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launchBackend() {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        p.arguments = ["python3", "-m", "backend.server"]
+        let venv = NSHomeDirectory() + "/reader-app/.venv/bin/python3"
+        p.executableURL = URL(fileURLWithPath: venv)
+        p.arguments = ["-m", "backend.server"]
         p.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory() + "/reader-app")
         p.standardOutput = FileHandle.standardOutput
         p.standardError = FileHandle.standardError

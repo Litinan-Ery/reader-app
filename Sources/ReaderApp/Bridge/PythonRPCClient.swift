@@ -46,7 +46,7 @@ final class PythonRPCClient {
     }
 
     func parseFile(path: String) throws -> RPCResponse {
-        return try sendRequest(method: "parse_file", params: .dict(["path": .string(path)]))
+        return try sendRequest(method: "parse_file", params: .dict(["file_path": .string(path)]))
     }
 
     func parseContent(content: String, sourceUrl: String? = nil) throws -> RPCResponse {

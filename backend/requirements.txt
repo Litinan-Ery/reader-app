@@ -1,9 +1,9 @@
 # Phase 1: Core Pipeline
-mlx>=0.24.0
-mlx-audio>=0.1.0
-pymupdf>=1.25.0
-numpy>=2.0.0
-soundfile>=0.12.0
+mlx==0.32.0
+mlx-audio==0.4.6
+numpy==2.5.1
+pymupdf==1.28.0
+soundfile==0.14.0
 
 # Phase 2: Voice Profile
 librosa>=0.10.0

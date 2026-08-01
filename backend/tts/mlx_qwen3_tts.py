@@ -1,44 +1,116 @@
 """MLX Qwen3-TTS local engine.
 
 Uses MLX Audio's Qwen3-TTS implementation for on-device voice cloning
-and streaming TTS on Apple Silicon.
+and streaming TTS on Apple Silicon. Requires mlx >= 0.32.0 and
+mlx-audio >= 0.4.6 with a real Metal GPU (macOS only).
 """
 
 import time
-from typing import AsyncIterator
+import os
+from pathlib import Path
+from typing import AsyncIterator, Optional
 
 from .engine_base import TTSConfig, TTSChunk, TTSEngineStatus, TTSEngineBase
 from ..config import MLX_TTS_MODEL_PATH
 
+# ---------------------------------------------------------------------------
+# Default HuggingFace model for mlx-audio Qwen3-TTS (0.6B, 24kHz)
+# ---------------------------------------------------------------------------
+_HF_QWEN3_TTS_REPO = "mlx-community/Qwen3-TTS-12Hz-0.6B-mlx"
+
 
 class MLXQwen3TTSEngine(TTSEngineBase):
-    """Local TTS engine using MLX Qwen3-TTS-12Hz-0.6B.
+    """Local TTS engine using MLX Qwen3-TTS via mlx-audio 0.4.6.
 
-    Requires mlx and mlx-audio packages. The 0.6B model is optimized
-    for real-time streaming on M4 Max Apple Silicon.
+    Voice cloning is supported by passing a reference audio file path.
+    Output is 24 kHz mono PCM (numpy float32, range [-1, 1]).
     """
 
     def __init__(self, model_path: str = MLX_TTS_MODEL_PATH):
         self.model_path = model_path
         self._model = None
-        self._tokenizer = None
         self._is_ready = False
         self._warm_latency_ms = 0
+        self._sample_rate = 24000
 
-    async def initialize(self) -> TTSEngineStatus:
-        """Load MLX model and warm up inference pipeline."""
-        t_start = time.perf_counter()
+    # ------------------------------------------------------------------
+    # Lazy imports -- try multiple mlx-audio access patterns
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _try_imports() -> tuple[bool, Optional[str], Optional[object]]:
+        """Attempt to import the mlx-audio Qwen3TTS model class.
+
+        Returns (ok, error_message, Model_class_or_None).
+        """
+        # Path A: mlx_audio.tts.models.qwen3_tts (canonical 0.4.6)
         try:
-            # Lazy import to avoid dependency failure at module load
-            import mlx.core as mx
-            from mlx_audio.tts.models.qwen3_tts import Qwen3TTS
+            from mlx_audio.tts.models.qwen3_tts import Model  # noqa: F401
+            return True, None, Model
+        except ImportError:
+            pass
 
-            self._model = Qwen3TTS.from_pretrained(self.model_path)
+        # Path B: older layout
+        try:
+            from mlx_audio.tts.models.qwen3_tts.qwen3_tts import Model  # noqa: F401
+            return True, None, Model
+        except ImportError:
+            pass
+
+        # Path C: generate module as escape hatch
+        try:
+            from mlx_audio.tts.generate import generate_audio  # noqa: F401
+            return True, None, None  # fallback code path
+        except ImportError:
+            pass
+
+        return (
+            False,
+            "mlx-audio >= 0.4.6 not installed (run: pip install mlx-audio>=0.4.6)",
+            None,
+        )
+
+    # ------------------------------------------------------------------
+    # Initialization
+    # ------------------------------------------------------------------
+    async def initialize(self) -> TTSEngineStatus:
+        """Load MLX model, warm up, and return status."""
+        t_start = time.perf_counter()
+
+        ok, err_msg, ModelCls = self._try_imports()
+        if not ok:
+            return TTSEngineStatus(
+                engine_id="mlx_qwen3_0.6b",
+                is_ready=False,
+                supports_streaming=True,
+                supports_voice_clone=True,
+                warm_latency_ms=0,
+                cold_latency_ms=0,
+                model_size_gb=0.0,
+                memory_usage_gb=0.0,
+                error=err_msg,
+            )
+
+        try:
+            import mlx.core as mx  # noqa: F401
+
+            if ModelCls is not None:
+                self._model = ModelCls.from_pretrained(self.model_path)
+            else:
+                # Fallback: generate_audio path, not an instantiable engine
+                return TTSEngineStatus(
+                    engine_id="mlx_qwen3_0.6b",
+                    is_ready=False,
+                    supports_streaming=True,
+                    supports_voice_clone=True,
+                    warm_latency_ms=0,
+                    cold_latency_ms=0,
+                    model_size_gb=0.0,
+                    memory_usage_gb=0.0,
+                    error="mlx-audio found but Qwen3TTS Model class unavailable",
+                )
+
             self._is_ready = True
             self._warm_latency_ms = int((time.perf_counter() - t_start) * 1000)
-
-            # Memory estimate (0.6B params ≈ 1.2GB FP16)
-            mem_gb = 1.5  # conservative estimate including buffers
 
             return TTSEngineStatus(
                 engine_id="mlx_qwen3_0.6b",
@@ -48,9 +120,9 @@ class MLXQwen3TTSEngine(TTSEngineBase):
                 warm_latency_ms=self._warm_latency_ms,
                 cold_latency_ms=self._warm_latency_ms + 4000,
                 model_size_gb=1.2,
-                memory_usage_gb=mem_gb,
+                memory_usage_gb=1.5,
             )
-        except ImportError as e:
+        except FileNotFoundError:
             return TTSEngineStatus(
                 engine_id="mlx_qwen3_0.6b",
                 is_ready=False,
@@ -58,11 +130,14 @@ class MLXQwen3TTSEngine(TTSEngineBase):
                 supports_voice_clone=True,
                 warm_latency_ms=0,
                 cold_latency_ms=0,
-                model_size_gb=0,
-                memory_usage_gb=0,
-                error=f"mlx/mlx-audio not installed: {e}",
+                model_size_gb=0.0,
+                memory_usage_gb=0.0,
+                error=(
+                    f"Model not found at {self.model_path}. "
+                    f"Download via huggingface-cli or set READER_TTS_MODEL env var."
+                ),
             )
-        except Exception as e:
+        except Exception as exc:
             return TTSEngineStatus(
                 engine_id="mlx_qwen3_0.6b",
                 is_ready=False,
@@ -70,20 +145,19 @@ class MLXQwen3TTSEngine(TTSEngineBase):
                 supports_voice_clone=True,
                 warm_latency_ms=0,
                 cold_latency_ms=0,
-                model_size_gb=0,
-                memory_usage_gb=0,
-                error=f"Model load failed: {e}",
+                model_size_gb=0.0,
+                memory_usage_gb=0.0,
+                error=f"Model load failed: {exc}",
             )
 
+    # ------------------------------------------------------------------
+    # TTS generation
+    # ------------------------------------------------------------------
     async def generate_stream(self, config: TTSConfig) -> AsyncIterator[TTSChunk]:
-        """Generate streaming TTS audio.
+        """Generate TTS audio, yielding one chunk with the full utterance.
 
-        With MLX Qwen3-TTS, we generate the full utterance and chunk
-        it for streaming delivery. For true streaming, the model
-        supports incremental generation but the MLX Audio wrapper
-        currently generates full audio per request.
-
-        TODO: Switch to true streaming when mlx-audio supports it.
+        Uses mlx-audio Qwen3TTS Model.generate() with optional voice cloning
+        via reference audio path.
         """
         if not self._is_ready or self._model is None:
             yield TTSChunk(
@@ -99,23 +173,47 @@ class MLXQwen3TTSEngine(TTSEngineBase):
 
             t_start = time.perf_counter()
 
-            # Load voice profile for cloning
-            voice_embedding = self._load_voice_profile(config.voice_profile_id)
+            # Resolve reference audio file for voice cloning
+            ref_audio_path = self._resolve_ref_audio(config.voice_profile_id)
 
-            # Generate audio (synchronous MLX call wrapped in async)
-            audio_np = self._model.generate(
+            # Generate: model.generate() is a generator yielding GenerationResult
+            gen = self._model.generate(
                 text=config.text,
-                voice_embedding=voice_embedding,
+                ref_audio=ref_audio_path,
                 speed=config.speed,
+                lang_code="auto",
+                temperature=0.7,
             )
+
+            # Collect all audio chunks from the generator
+            audio_chunks = []
+            for result in gen:
+                audio_chunks.append(result.audio)
+
+            import mlx.core as mx
+
+            if len(audio_chunks) == 1:
+                audio_mx = audio_chunks[0]
+            elif len(audio_chunks) > 1:
+                audio_mx = mx.concatenate(audio_chunks, axis=0)
+            else:
+                yield TTSChunk(
+                    audio_bytes=b"",
+                    sample_rate=config.sample_rate,
+                    is_final=True,
+                    error="Model produced no audio",
+                )
+                return
+
+            # Convert to numpy float32 [-1, 1] at 24 kHz
+            audio_np = np.array(audio_mx, dtype=np.float32)
 
             generation_ms = int((time.perf_counter() - t_start) * 1000)
 
-            # Convert to PCM bytes (int16)
-            audio_int16 = (audio_np * 32767).astype(np.int16)
+            # Convert float32 [-1,1] to int16 PCM bytes
+            audio_int16 = (audio_np * 32767.0).clip(-32768, 32767).astype(np.int16)
             audio_bytes = audio_int16.tobytes()
 
-            # Calculate duration
             duration_ms = int(len(audio_bytes) / (config.sample_rate * 2) * 1000)
 
             yield TTSChunk(
@@ -125,33 +223,37 @@ class MLXQwen3TTSEngine(TTSEngineBase):
                 duration_ms=duration_ms,
             )
 
-        except Exception as e:
+        except Exception as exc:
             yield TTSChunk(
                 audio_bytes=b"",
                 sample_rate=config.sample_rate,
                 is_final=True,
-                error=f"TTS generation failed: {e}",
+                error=f"TTS generation failed: {exc}",
             )
 
-    def _load_voice_profile(self, profile_id: str):
-        """Load voice embedding from cached profile.
+    # ------------------------------------------------------------------
+    # Voice profile helpers
+    # ------------------------------------------------------------------
+    def _resolve_ref_audio(self, profile_id: str) -> Optional[str]:
+        """Map a voice profile id to a reference audio file path.
 
-        In Phase 1, returns None (use default voice).
-        In Phase 2, loads the cloned voice embedding.
+        - 'default' / empty  -> no reference (model uses built-in voice)
+        - anything else       -> treat as file path
         """
-        # Phase 1: fallback to default voice
-        if self._model is not None:
-            # Return None for default voice; the model handles this
+        if not profile_id or profile_id == "default":
             return None
-
-        # Phase 2: load from voice cache
-        # TODO: Implement voice profile loading
+        path = Path(profile_id)
+        if path.is_file():
+            return str(path.resolve())
+        # Could be a voice cache key in the future
         return None
 
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
     async def shutdown(self) -> None:
         """Release model memory."""
         self._model = None
-        self._tokenizer = None
         self._is_ready = False
 
     def health_check(self) -> bool:

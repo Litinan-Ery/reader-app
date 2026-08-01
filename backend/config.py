@@ -3,22 +3,38 @@
 import os
 from pathlib import Path
 
+# ---------------------------------------------------------------------------
+# Python runtime
+# ---------------------------------------------------------------------------
+PYTHON_EXECUTABLE = "/Users/hna/reader-app/.venv/bin/python3"
+
 # Socket
 BASE_DIR = Path(os.environ.get("READER_BACKEND_DIR", Path.home() / ".reader"))
 SOCKET_PATH = str(BASE_DIR / "backend.sock")
 
+# ---------------------------------------------------------------------------
 # Model paths (defaults, overridable via env)
+# ---------------------------------------------------------------------------
+# HuggingFace cache is the standard location for mlx-audio models.
+_HF_CACHE = Path(
+    os.environ.get(
+        "HF_HOME",
+        os.path.join(os.environ.get("HOME", str(Path.home())), ".cache", "huggingface"),
+    )
+)
+_HF_HUB_CACHE = _HF_CACHE / "hub"
+
 MLX_TTS_MODEL_PATH = os.environ.get(
     "READER_TTS_MODEL",
-    str(Path.home() / ".cache/reader/models/qwen3-tts-0.6b")
+    str(_HF_HUB_CACHE / "models--mlx-community--Qwen3-TTS-12Hz-0.6B-mlx" / "snapshots" / "main"),
 )
 MLX_TTS_HQ_MODEL_PATH = os.environ.get(
     "READER_TTS_HQ_MODEL",
-    str(Path.home() / ".cache/reader/models/qwen3-tts-1.7b")
+    str(_HF_HUB_CACHE / "models--mlx-community--Qwen3-TTS-24Hz-1.7B-mlx" / "snapshots" / "main"),
 )
 GEMMA4_MODEL_PATH = os.environ.get(
     "READER_VISION_MODEL",
-    str(Path.home() / ".cache/reader/models/gemma4-vision")
+    str(Path.home() / ".cache/reader/models/gemma4-vision"),
 )
 
 # Voice profile storage

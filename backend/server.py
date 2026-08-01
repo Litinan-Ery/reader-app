@@ -17,7 +17,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from backend.config import SOCKET_PATH
+from backend.config import PYTHON_EXECUTABLE, SOCKET_PATH
 from backend.parser.txt_parser import parse_txt, parse_txt_content
 from backend.parser.markdown_parser import parse_markdown, parse_markdown_content
 from backend.parser.text_segmenter import segment_text, segment_blocks
@@ -427,6 +427,18 @@ class UnixSocketRPCServer:
 # ------------------------------------------------------------------
 # Entry point
 # ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# Process launch helper
+# ------------------------------------------------------------------
+def get_python_executable() -> str:
+    """Return the venv Python executable path.
+
+    Used when spawning subprocesses that need the MLX environment,
+    e.g. TTS warm-up or benchmarking.
+    """
+    return PYTHON_EXECUTABLE
+
+
 def main():
     """Start the JSON-RPC server with signal handling."""
     logging.basicConfig(
