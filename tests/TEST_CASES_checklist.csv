@@ -1,0 +1,66 @@
+﻿编号,模块,优先级,用例,前置条件,步骤,预期结果,执行结果,备注
+A-01,后端,P0,后端启动,无残留 socket,运行 backend.server,日志输出 Server listening；进程存活,PASS,RPC 脚本实测
+A-02,后端,P0,状态 RPC,后端运行,发送 status,返回 server=reader-backend/pid/tts_ready,PASS,
+A-03,后端,P1,预热不阻塞,冷启动,预热期间连发 status,预热中 status 均及时响应,PASS,14 次响应，tts_ready=True
+A-04,后端,P1,TTS 引擎状态,后端运行,发送 tts_status,mlx_qwen3_0.6b.is_ready=true,PASS,
+A-05,后端,P0,优雅关闭,后端运行,发送 shutdown,进程数秒内退出,PASS,实测 3s 内退出
+A-06,后端,P2,非法方法,后端运行,发送未知 method,返回 JSON-RPC 错误,PASS,
+B-01,文档,P0,TXT 解析,App/RPC 就绪,parse_file txt,返回内容块，可朗读,PASS,1 block（单段 fixture）
+B-02,文档,P1,MD 解析,App/RPC 就绪,parse_file md,标题/列表/表格块齐全,PASS,heading/text/list/table
+B-03,文档,P1,原生文本 PDF,App/RPC 就绪,parse_file pdf,正确提取文本,PASS,RPC 实测内容正确
+B-04,文档,P2,不支持格式,App/RPC 就绪,parse_file docx,提示不支持,FAIL,问题1：后端无扩展名白名单，.docx 被当 TXT 解析（App 层有守卫）
+B-05,文档,P2,空文档,App/RPC 就绪,parse_file 空白 txt,无可朗读内容,PASS,返回 0 blocks
+B-06,文档,P2,解析中重复点击,解析进行中,再次选择文档,第二次被忽略,未执行,需 GUI 人工
+C-01,网页,P0,公开网页,可联网,读取 example.com,提取正文可朗读,PASS,"web-smoke: blocks=2, 111 字"
+C-02,网页,P0,拒绝本机地址,App 就绪,输入 127.0.0.1,提示不能访问本机/局域网,PASS,web-smoke 失败信息正确
+C-03,网页,P2,拒绝非 http,App 就绪,输入 file://,提示需 http/https,未执行,需 GUI 人工
+C-04,网页,P2,空页面,App 就绪,无正文页面,提示无可朗读正文,未执行,需 GUI 人工
+C-05,网页,P2,超时页面,网络受限,超时站点,提示加载超时不挂起,未执行,需 GUI 人工
+D-01,声音,P0,默认音色,首次启动,直接朗读,使用默认 spk_1781260470.wav,PASS,冒烟 voice sample 日志 + 首段 254ms
+D-02,声音,P0,更换样本,App 就绪,选择 WAV→朗读,新音色生效并持久化,未执行,需 GUI 人工
+D-03,声音,P1,格式支持,App 就绪,FLAC/AIFF/M4A/AAC/MP3,均可校验朗读,未执行,需 GUI 人工
+D-04,声音,P2,非法格式,App 就绪,txt 作为样本,拒绝并提示,未执行,需 GUI 人工
+D-05,声音,P2,时长越界,App 就绪,<3s 或 >120s,拒绝并提示,未执行,需 GUI 人工
+D-06,声音,P2,采样率过低,App 就绪,<16kHz,拒绝并提示,未执行,需 GUI 人工
+D-07,声音,P2,播放中更换,播放中,点选择声音样本,按钮禁用,未执行,需 GUI 人工
+E-01,播放,P0,开始朗读,文档就绪,点开始,出声、进度增长,PASS,冒烟 first audio 254ms + completed
+E-02,播放,P0,暂停/恢复,播放中,暂停→继续,暂停即静音；恢复续播,PASS,历史冒烟：暂停 0ms/恢复 51ms
+E-03,播放,P1,上下段,多段播放,下一段→上一段,正确跳转,PASS,导航冒烟 prev/next 正常
+E-04,播放,P1,语速调节,播放中,拖动 0.5→2.0,实时变速不中断,未执行,需 GUI 人工
+E-05,播放,P1,音量调节,播放中,拖动 0→100%,实时变化,未执行,需 GUI 人工
+E-06,播放,P1,重试,就绪/失败后,点重试,当前段重新生成,未执行,需 GUI 人工
+E-07,播放,P1,完成,短文档,播至结束,朗读完成/进度100%/重新播放,PASS,冒烟 playback completed
+E-08,播放,P2,未选内容点开始,无内容,点开始,按钮禁用,PASS,代码审查 + J-01 截图（禁用态）
+F-01,会话,P0,关闭复位,播放中/就绪,点关闭,标题/进度/链接/音色复位,PASS,导航冒烟 close reset OK
+F-02,会话,P1,关闭后重开,已关闭,选新文档,从头朗读不继承,未执行,需 GUI 人工
+F-03,会话,P0,退出清理,播放中,Cmd+Q/退出,App+后端退出无残留,PASS,正常退出路径无新增残留；异常强杀见问题2
+F-04,会话,P2,无会话关闭禁用,全新启动,观察关闭按钮,禁用,未执行,需 GUI 人工
+G-01,视觉,P0,视觉状态,Ollama 运行,vision_status,available=true,PASS,
+G-02,视觉,P0,本地图片描述,后端运行,describe_image 表格图,中文描述且 9/9 事实正确,PASS,9/9 事实，7s
+G-03,视觉,P1,网络图片描述,可联网,describe_image picsum,成功下载并描述,PASS,森林图片描述正确
+G-04,视觉,P2,非法来源拒绝,后端运行,image_url=file://,返回错误不崩溃,PASS,优雅降级 description=None（结果内错误，非 JSON-RPC 错误）
+G-05,视觉,P1,失败降级,停掉 Ollama,朗读含图文档,提示暂时无法读取，不中断,未执行,需人工（不中断用户 Ollama 服务）
+G-06,视觉,P1,图片预取,含连续图片文档,观察时序,描述预取，无等待,未执行,需 GUI/日志观察
+G-07,视觉,P2,中文强制,正常环境,连续 describe_image,均为简体中文,PASS,2 次实测英文词数=0
+H-01,扩展,P0,扩展加载,Chrome,chrome://extensions,无错误，权限正确,PASS,2026-08-01 实机：ID cbccd…已加载
+H-02,扩展,P0,host 注册,已执行 install,检查 NMH json,allowed_origins 匹配,PASS,实机检查通过
+H-03,扩展,P1,朗读当前页,App 运行,点工具栏图标,App 自动朗读,未执行,需用户 Chrome 实机
+H-04,扩展,P1,朗读选中文字,App 运行,右键朗读选中,App 自动朗读,PASS,2026-08-01 实机：收到 selection 快照并朗读
+H-05,扩展,P2,快捷键,已装扩展,Alt+Shift+R/E,触发朗读,未执行,需用户 Chrome 实机
+H-06,扩展,P2,快照校验,无,单测 test_native_host,非法输入被拒,PASS,9 个自动化用例通过
+H-07,扩展,P2,忙碌时接收,App 播放中,再发快照,提示先关闭，不打断,未执行,需人工
+H-08,扩展,P2,快照去重,同内容连发,同一页两次,第二次仍触发,未执行,需人工
+I-01,发布,P0,自包含运行,构建产物,打开 .app,正常启动,PASS,打包 App 多次启动成功
+I-02,发布,P1,迁移运行,构建产物,复制到其他目录启动,功能正常,PASS,迁移冒烟 first audio 2433ms + completed
+I-03,发布,P2,构建脚本,开发环境,build_app.sh,产物+codesign 通过,PASS,本轮多次构建成功
+I-04,发布,P1,模型离线可用,模型已缓存,断网朗读,正常（HF_HUB_OFFLINE）,PASS,全部冒烟均在离线模式运行
+J-01,UI,P0,idle 态,全新启动,观察界面,完整布局/尚未选择内容/idle 标签/开始禁用,PASS,截图 swiftui-idle-v2.png
+J-02,UI,P1,播放态,朗读中,观察界面,暂停主按钮/进度增长,PASS,截图 swiftui-playing-v2.png
+J-03,UI,P1,完成态,播放完成,观察界面,完成标签/100%/重新播放,未执行,需人工观察（代码路径与 E-07 一致）
+J-04,UI,P1,错误态,后端启动失败,观察界面,错误标签/重试/停止/ toast,PASS,截图 swiftui-error-v2.png（READER_PROJECT_ROOT 指向不存在目录）
+J-05,UI,P2,布局尺寸,任意状态,检查窗口,648×351 固定无溢出,PASS,窗口 frame 648×383=内容648×351
+J-06,UI,P2,键盘焦点,任意状态,Tab 遍历,焦点可见,未执行,需人工确认焦点环
+K-01,自动化,P0,全量单测,开发环境,unittest discover,24/24 通过,PASS,
+K-02,自动化,P0,播放冒烟,开发环境,READER_SMOKE_TEST,首段音频+完成,PASS,first audio 2789ms
+K-03,自动化,P1,导航+关闭冒烟,开发环境,NAVIGATION_SMOKE_TEST,上下段+close reset OK,PASS,
+K-04,自动化,P1,视觉基准,Ollama 运行,benchmark_vision,事实准确率≥95%,PASS,图表100%/表格100%（历史实测）
