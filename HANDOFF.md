@@ -56,6 +56,12 @@
   App 轮询监听 incoming 快照并自动朗读（chromeTab/selection 来源）。
   端到端冒烟通过：host→快照文件→App 自动接收→播放完成。扩展尚未在
   Chrome 实机加载验证（需用户按 extension/README.md 加载并测试飞书页面）。
+- 最终 UI 已实现（PRD 界面设计规范 v7 · City Pop × Tokyo Night）：
+  648×351 固定紧凑窗口（隐藏标题栏+自绘顶栏）、`Theme.swift` 设计系统
+  （Tokyo Night 色板、日落/霓虹渐变、玻璃拟态、复古颗粒、统一按钮体系、
+  自绘滑块与进度条）、ReaderView 重构（来源组/进度/播放簇/双卡/脚注 +
+  空/完成/错误态与错误 toast）。冒烟通过（首段 291ms、关闭复位 OK）；
+  真实窗口截图在 `/Users/hna/Documents/本地TTS/Reader-App-设计稿/screenshots/swiftui-*.png`。
 - 未完成：macOS Vision OCR 接入、Chrome 实机验收（飞书/SPA/选中文字延迟
   1s/1.5s）、声音档案创建流程、Fish Audio 云端 TTS、1.7B 高品质模式、
   完整验收清单（60 分钟耐久报告待交流电复测）。

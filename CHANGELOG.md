@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.0-alpha.5] - 2026-08-01
+
+- Final UI (PRD: 界面设计规范 v7 · City Pop × Tokyo Night):
+  - Compact fixed 648x351 window with hidden title bar and custom chrome row.
+  - New Sources/ReaderApp/Theme.swift design system: Tokyo Night palette,
+    sunset/neon gradients, GlassPanel (translucent + blur + 45° highlight),
+    film-grain NoiseOverlay, ThemeButton (neon/sunset/glass/ghost/danger/icon),
+    custom SunsetSlider and SunsetProgressBar with tail-light dot, SunsetSun
+    empty-state hero, TagBadge/BookmarkBar/StatusDot.
+  - ReaderView rebuilt: source group (title status + equal-width URL group and
+    select-document group), progress row, transport cluster, voice/tuning
+    glass cards, footer telemetry; empty / playing / completed / error states
+    with error toast.
+
 ## [0.1.0-alpha.4] - 2026-08-01
 
 - Chrome extension (MV3) + native messaging host (P2):

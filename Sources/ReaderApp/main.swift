@@ -961,106 +961,388 @@ final class ReaderViewModel: ObservableObject {
 struct ReaderView: View {
     @ObservedObject var model: ReaderViewModel
 
+    private var isEmptyState: Bool { !model.hasContent && !model.isPreparingSource }
+    private var isCompleted: Bool {
+        model.hasContent && !model.isRunning && !model.isPreparingSource && model.progress >= 1.0
+    }
+    private var isErrorState: Bool {
+        model.status.contains("失败") || model.status.contains("错误")
+            || model.status.contains("不可用") || model.status.contains("无法")
+    }
+    private var progressText: String { String(format: "%.0f%%", model.progress * 100) }
+    private var playDisabled: Bool {
+        !model.hasContent || !model.hasVoiceSample || model.isPreparingSource
+            || (model.isRunning && !model.isPaused)
+    }
+    private var retryDisabled: Bool {
+        !model.hasContent || !model.hasVoiceSample || model.isRunning || model.isPreparingSource
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("克隆语音朗读器")
-                .font(.system(size: 26, weight: .semibold))
+        ZStack {
+            ReaderTheme.bg
+            // City Pop atmosphere: sunset glow (top-right) + purple mist (bottom-left)
+            RadialGradient(
+                colors: [ReaderTheme.orange.opacity(0.16), .clear],
+                center: .init(x: 0.96, y: -0.05), startRadius: 0, endRadius: 150
+            )
+            RadialGradient(
+                colors: [ReaderTheme.pink.opacity(0.10), .clear],
+                center: .init(x: 1.0, y: 0.06), startRadius: 0, endRadius: 190
+            )
+            RadialGradient(
+                colors: [ReaderTheme.purple.opacity(0.10), .clear],
+                center: .init(x: -0.04, y: 1.08), startRadius: 0, endRadius: 220
+            )
 
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("内容：\(model.selectedDocument)")
-                    Text("声音：\(model.voiceSampleSummary)")
-                    Text(model.status)
-                        .foregroundStyle(model.status.contains("失败") ? .red : .secondary)
+            VStack(spacing: 7) {
+                chromeBar
+                if isEmptyState {
+                    emptyHero
+                    footerBar
+                } else {
+                    sourceGroup
+                    progressBlock
+                    transportRow
+                    bottomGrid
+                    footerBar
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(4)
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 9)
 
-            HStack(spacing: 10) {
-                TextField("粘贴公开网页链接（https://…）", text: $model.webURLText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { model.loadWebPage() }
-                Button("读取网页") { model.loadWebPage() }
-                    .disabled(
-                        model.webURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        model.isRunning || model.isPreparingSource
-                    )
+            if isErrorState {
+                errorToast
             }
-
-            ProgressView(value: model.progress)
-
-            HStack(spacing: 12) {
-                Button("选择文档") { model.selectDocument() }
-                    .disabled(model.isRunning || model.isPreparingSource)
-                Button("选择声音样本") { model.selectVoiceSample() }
-                    .disabled(model.isRunning)
-                Button(model.isPaused ? "继续" : "开始") { model.startOrResume() }
-                    .disabled(
-                        !model.hasContent || !model.hasVoiceSample ||
-                        model.isPreparingSource ||
-                        (model.isRunning && !model.isPaused)
-                    )
-                Button("暂停") { model.pause() }
-                    .disabled(!model.isRunning || model.isPaused)
-                Button("上一段") { model.previousSegment() }
-                    .disabled(!model.canNavigateSegments)
-                Button("下一段") { model.nextSegment() }
-                    .disabled(!model.canNavigateSegments)
-                Button("重试") { model.retry() }
-                    .disabled(
-                        !model.hasContent || !model.hasVoiceSample ||
-                        model.isRunning || model.isPreparingSource
-                    )
-                Button("关闭") { model.closeSession() }
-                    .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
-                Spacer()
-                Button("退出") { model.quit() }
-                    .keyboardShortcut("q", modifiers: .command)
-            }
-
-            if !model.segmentPosition.isEmpty {
-                Text(model.segmentPosition)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
-                Text("语速 \(model.speed, specifier: "%.1f")×")
-                    .frame(width: 80, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { model.speed },
-                        set: { model.updateSpeed($0) }
-                    ),
-                    in: 0.5...2.0,
-                    step: 0.1
-                )
-            }
-
-            HStack {
-                Text("音量 \(Int(model.volume * 100))%")
-                    .frame(width: 80, alignment: .leading)
-                Slider(
-                    value: Binding(
-                        get: { model.volume },
-                        set: { model.updateVolume($0) }
-                    ),
-                    in: 0...1
-                )
-            }
-
-            HStack(spacing: 24) {
-                Text("首段音频：\(model.firstAudioMs.map { "\($0) ms" } ?? "待测")")
-                Text(
-                    "生成速度：\(model.generationSpeed.map { String(format: "%.2f× 实时", $0) } ?? "待测")"
-                )
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
-        .padding(24)
-        .frame(minWidth: 760, minHeight: 460)
+        .frame(width: 648, height: 351)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(ReaderTheme.hairline)
+                .frame(height: 1.5)
+                .padding(.top, 26)
+                .allowsHitTesting(false)
+        }
+        .overlay(NoiseOverlay())
+    }
+
+    // MARK: - Chrome
+
+    private var chromeBar: some View {
+        HStack(spacing: 6) {
+            // room for the system traffic lights (hidden title bar)
+            Spacer().frame(width: 66)
+            Text("READER")
+                .font(.system(size: 9, weight: .bold))
+                .kerning(2.2)
+                .foregroundStyle(ReaderTheme.muted)
+            Spacer()
+            HStack(spacing: 6) {
+                StatusDot()
+                Text("本地服务在线")
+                    .font(.system(size: 9))
+                    .foregroundStyle(ReaderTheme.muted)
+            }
+        }
+        .frame(height: 26)
+        .padding(.trailing, 2)
+    }
+
+    // MARK: - Source group
+
+    private var sourceGroup: some View {
+        GlassPanel {
+            VStack(spacing: 6) {
+                HStack(spacing: 7) {
+                    BookmarkBar()
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ReaderTheme.pinkSoft)
+                        .frame(width: 17, height: 17)
+                        .background(
+                            LinearGradient(
+                                colors: [ReaderTheme.pink.opacity(0.25), ReaderTheme.orange.opacity(0.25)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                    Text(model.selectedDocument)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isEmptyState ? ReaderTheme.muted : ReaderTheme.text)
+                        .lineLimit(1)
+                    if isCompleted {
+                        TagBadge(text: "完成", systemImage: "checkmark", color: ReaderTheme.green)
+                    } else if isErrorState {
+                        TagBadge(text: "错误", systemImage: "exclamationmark.triangle.fill", color: ReaderTheme.pink)
+                    } else if isEmptyState {
+                        TagBadge(text: "idle", color: ReaderTheme.muted)
+                    } else {
+                        TagBadge(text: "chromeTab", color: ReaderTheme.cyan)
+                    }
+                    Spacer(minLength: 4)
+                    Text(model.segmentPosition.isEmpty ? (isEmptyState ? "等待开始" : "—") : model.segmentPosition)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(ReaderTheme.muted)
+                        .monospacedDigit()
+                }
+
+                HStack(spacing: 7) {
+                    // URL group: input + attached submit button
+                    HStack(spacing: 0) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(red: 232/255, green: 169/255, blue: 184/255))
+                            .padding(.leading, 9)
+                        TextField("粘贴公开网页链接（https://…）", text: $model.webURLText)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ReaderTheme.text)
+                            .padding(.horizontal, 7)
+                            .onSubmit { model.loadWebPage() }
+                        Rectangle()
+                            .fill(ReaderTheme.orange.opacity(0.28))
+                            .frame(width: 1)
+                            .padding(.vertical, 6)
+                        ThemeButton(
+                            kind: .sunset,
+                            title: "读取网页",
+                            systemImage: "arrow.right",
+                            drawsBorder: false,
+                            isDisabled: model.webURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || model.isRunning || model.isPreparingSource
+                        ) { model.loadWebPage() }
+                    }
+                    .frame(height: 30)
+                    .background(
+                        LinearGradient(
+                            colors: [ReaderTheme.pink.opacity(0.13), ReaderTheme.orange.opacity(0.09)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(ReaderTheme.orange.opacity(0.35), lineWidth: 1))
+
+                    ThemeButton(
+                        kind: .sunset,
+                        title: "选择文档…",
+                        systemImage: "folder",
+                        isDisabled: model.isRunning || model.isPreparingSource
+                    ) { model.selectDocument() }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+    }
+
+    // MARK: - Progress
+
+    private var progressBlock: some View {
+        VStack(spacing: 3) {
+            HStack {
+                Text("朗读进度 · 快照已锁定")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(ReaderTheme.muted)
+                Spacer()
+                Text(progressText)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ReaderTheme.dim)
+                    .monospacedDigit()
+            }
+            SunsetProgressBar(progress: model.progress)
+        }
+    }
+
+    // MARK: - Transport
+
+    private var transportRow: some View {
+        HStack(spacing: 6) {
+            ThemeButton(kind: .icon, systemImage: "chevron.left", isDisabled: !model.canNavigateSegments) {
+                model.previousSegment()
+            }
+            if model.isRunning && !model.isPaused {
+                ThemeButton(kind: .neon, title: "暂停", systemImage: "pause.fill", minWidth: 64) {
+                    model.pause()
+                }
+            } else {
+                ThemeButton(
+                    kind: .neon,
+                    title: isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"),
+                    systemImage: "play.fill",
+                    minWidth: 64,
+                    isDisabled: playDisabled
+                ) { model.startOrResume() }
+            }
+            ThemeButton(kind: .icon, systemImage: "chevron.right", isDisabled: !model.canNavigateSegments) {
+                model.nextSegment()
+            }
+            Rectangle()
+                .fill(ReaderTheme.border)
+                .frame(width: 1, height: 15)
+                .padding(.horizontal, 4)
+            ThemeButton(kind: .glass, title: "重试", systemImage: "arrow.clockwise", isDisabled: retryDisabled) {
+                model.retry()
+            }
+            Spacer()
+            ThemeButton(kind: .ghost, title: "关闭", systemImage: "xmark") { model.closeSession() }
+            ThemeButton(kind: .danger, title: "退出", systemImage: "power") { model.quit() }
+        }
+    }
+
+    // MARK: - Bottom cards
+
+    private var bottomGrid: some View {
+        HStack(spacing: 7) {
+            GlassPanel {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("声音样本")
+                        .font(.system(size: 8, weight: .bold))
+                        .kerning(1.6)
+                        .foregroundStyle(ReaderTheme.muted)
+                    HStack(spacing: 7) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ReaderTheme.pinkSoft)
+                            .frame(width: 22, height: 22)
+                            .background(
+                                LinearGradient(
+                                    colors: [ReaderTheme.pink.opacity(0.3), ReaderTheme.orange.opacity(0.3)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing
+                                ),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .shadow(color: ReaderTheme.pink.opacity(0.25), radius: 4)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(model.voiceSampleSummary)
+                                .font(.system(size: 10, weight: .semibold))
+                                .lineLimit(1)
+                            Text("3–120 秒 · 仅本机")
+                                .font(.system(size: 8))
+                                .foregroundStyle(ReaderTheme.muted)
+                                .monospacedDigit()
+                        }
+                        Spacer(minLength: 4)
+                        ThemeButton(kind: .glass, title: "更换", isDisabled: model.isRunning) {
+                            model.selectVoiceSample()
+                        }
+                    }
+                }
+                .padding(9)
+            }
+            GlassPanel {
+                VStack(spacing: 5) {
+                    Text("语速与音量")
+                        .font(.system(size: 8, weight: .bold))
+                        .kerning(1.6)
+                        .foregroundStyle(ReaderTheme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SunsetSlider(
+                        icon: "speaker.wave.2",
+                        label: "语速",
+                        value: model.speed,
+                        range: 0.5...2.0,
+                        display: String(format: "%.1f×", model.speed)
+                    ) { model.updateSpeed($0) }
+                    SunsetSlider(
+                        icon: "speaker.wave.2",
+                        label: "音量",
+                        value: model.volume,
+                        range: 0...1,
+                        display: "\(Int(model.volume * 100))%"
+                    ) { model.updateVolume($0) }
+                }
+                .padding(9)
+            }
+        }
+        .frame(height: 100)
+    }
+
+    // MARK: - Footer
+
+    private var footerBar: some View {
+        HStack(spacing: 12) {
+            Text("首段音频")
+            Text(model.firstAudioMs.map { "\(String(format: "%.2f", Double($0) / 1000))s" } ?? "—")
+                .foregroundStyle(ReaderTheme.dim)
+            Text("生成速度")
+            Text(model.generationSpeed.map { String(format: "%.1f×", $0) } ?? "—")
+                .foregroundStyle(ReaderTheme.dim)
+            Text("视觉")
+            Text("minicpm-v4.6")
+                .foregroundStyle(ReaderTheme.dim)
+            Spacer()
+            if isErrorState {
+                Text("已停在完整句末，可重试或关闭")
+                    .foregroundStyle(ReaderTheme.pink)
+            } else if isCompleted {
+                Text("朗读完成 ✓")
+                    .foregroundStyle(ReaderTheme.green)
+            } else {
+                Text("图片将先提示“让我来看看”")
+                    .foregroundStyle(ReaderTheme.muted)
+            }
+        }
+        .font(.system(size: 8.5))
+        .foregroundStyle(ReaderTheme.muted)
+    }
+
+    // MARK: - Empty hero
+
+    private var emptyHero: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            SunsetSun()
+            Text("开始朗读")
+                .font(.system(size: 16, weight: .bold))
+                .kerning(0.8)
+                .foregroundStyle(ReaderTheme.sunsetText)
+            Text("选择文档、粘贴网页链接，\n或从 Chrome 发送当前页 / 选中文字")
+                .font(.system(size: 10))
+                .foregroundStyle(ReaderTheme.muted)
+                .multilineTextAlignment(.center)
+                .lineSpacing(4)
+            HStack(spacing: 6) {
+                Text("⌘ 读取网页")
+                Text("⇧⌥R 朗读当前页")
+                Text("⇧⌥E 朗读选中")
+            }
+            .font(.system(size: 8.5))
+            .foregroundStyle(ReaderTheme.dim)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(ReaderTheme.panel.opacity(0.3), in: Capsule())
+            .overlay(Capsule().stroke(ReaderTheme.border, lineWidth: 1))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: - Error toast
+
+    private var errorToast: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(ReaderTheme.pink)
+            Text(model.status)
+                .font(.system(size: 10))
+                .foregroundStyle(Color(red: 1, green: 211/255, blue: 218/255))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            LinearGradient(
+                colors: [ReaderTheme.pink.opacity(0.12), ReaderTheme.panel.opacity(0.6)],
+                startPoint: .top, endPoint: .bottom
+            ),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(ReaderTheme.pink.opacity(0.45), lineWidth: 1))
+        .shadow(color: .black.opacity(0.4), radius: 12)
+        .frame(maxWidth: 320)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .padding(12)
     }
 }
 
@@ -1078,12 +1360,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = ReaderViewModel()
         self.model = model
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 648, height: 351),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Reader App"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.contentMinSize = NSSize(width: 648, height: 351)
+        window.contentMaxSize = NSSize(width: 648, height: 351)
         window.center()
         window.contentView = NSHostingView(rootView: ReaderView(model: model))
         window.makeKeyAndOrderFront(nil)
