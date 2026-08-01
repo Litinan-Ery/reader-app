@@ -83,7 +83,7 @@ def main() -> None:
         except ImportError:
             model_path = str(
                 Path.home()
-                / ".cache/huggingface/hub/models--mlx-community--Qwen3-TTS-12Hz-0.6B-mlx/snapshots/main"
+                / ".cache/huggingface/hub/models--mlx-community--Qwen3-TTS-12Hz-0.6B-Base-bf16/snapshots/main"
             )
 
     print(f"Model path: {model_path}")

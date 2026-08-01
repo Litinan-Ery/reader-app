@@ -26,7 +26,7 @@ _HF_HUB_CACHE = _HF_CACHE / "hub"
 
 MLX_TTS_MODEL_PATH = os.environ.get(
     "READER_TTS_MODEL",
-    "mlx-community/Qwen3-TTS-12Hz-0.6B",  # HF repo ID; mlx-audio auto-downloads
+    "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16",  # HF repo ID; mlx-audio auto-downloads
 )
 MLX_TTS_HQ_MODEL_PATH = os.environ.get(
     "READER_TTS_HQ_MODEL",
