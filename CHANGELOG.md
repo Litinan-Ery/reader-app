@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.10] - 2026-08-02
+
+- Fix design/implementation inconsistencies found by local vision model
+  comparison + code audit:
+  - Icons on text buttons (选择文档/重试/停止/退出/读取网页) no longer overlay
+    the label; ThemeButton renders custom vector icons inline via customIcon.
+  - Positional wording 段 -> 节 (segmentPosition, reading status, completed
+    count) to match the PRD/design.
+- Vision-model verified: transport row icon order/shapes now match design v8
+  (prev / pause / close / next / retry / exit).
+
 ## [0.1.0-alpha.9] - 2026-08-02
 
 - PRD: transport button order fixed as 上一节 → 播放/暂停 → 关闭 → 下一节

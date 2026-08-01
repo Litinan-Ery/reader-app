@@ -130,6 +130,7 @@ struct ThemeButton: View {
     let kind: Kind
     var title: String? = nil
     var systemImage: String? = nil
+    var customIcon: ReaderIconView.Kind? = nil
     var minWidth: CGFloat = 0
     var drawsBorder: Bool = true
     var isDisabled: Bool = false
@@ -140,7 +141,10 @@ struct ThemeButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if let systemImage {
+                if let customIcon {
+                    ReaderIconView(kind: customIcon, size: 11)
+                        .foregroundStyle(foreground)
+                } else if let systemImage {
                     Image(systemName: systemImage)
                         .font(.system(size: 11, weight: .semibold))
                 }

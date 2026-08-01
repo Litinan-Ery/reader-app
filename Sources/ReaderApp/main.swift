@@ -593,7 +593,7 @@ final class ReaderViewModel: ObservableObject {
                 self.segmentMetas = metas
                 self.currentSegmentIndex = firstIndex
                 self.canNavigateSegments = segments.count > 1
-                self.segmentPosition = "第 \(firstIndex + 1) / \(segments.count) 段"
+                self.segmentPosition = "第 \(firstIndex + 1) / \(segments.count) 节"
             }
 
             let ttsResponse = try rpcClient.ttsStatus()
@@ -620,7 +620,7 @@ final class ReaderViewModel: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.isRunActive(runID) else { return }
                     self.currentSegmentIndex = index
-                    self.segmentPosition = "第 \(index + 1) / \(segments.count) 段"
+                    self.segmentPosition = "第 \(index + 1) / \(segments.count) 节"
                 }
                 let summary = try rpcClient.ttsGenerateStream(
                     text: segment,
@@ -649,7 +649,7 @@ final class ReaderViewModel: ObservableObject {
                             self.firstAudioMs = firstChunkMs
                         }
                         if !self.isPaused {
-                            self.status = "正在朗读：第 \(index + 1) / \(segments.count) 段"
+                            self.status = "正在朗读：第 \(index + 1) / \(segments.count) 节"
                         }
                     }
                 }
@@ -990,7 +990,7 @@ struct ReaderView: View {
 
     private var segmentLabel: String {
         if !model.hasContent { return "等待开始" }
-        if isCompleted { return "共 \(model.preparedSegmentsCount) 段" }
+        if isCompleted { return "共 \(model.preparedSegmentsCount) 节" }
         return model.segmentPosition.isEmpty ? "—" : model.segmentPosition
     }
     private var playDisabled: Bool {
@@ -1123,6 +1123,7 @@ struct ReaderView: View {
                             kind: .sunset,
                             title: "读取网页",
                             systemImage: nil,
+                            customIcon: .chevronRight,
                             drawsBorder: false,
                             isDisabled: model.webURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || model.isRunning || model.isPreparingSource
@@ -1141,9 +1142,9 @@ struct ReaderView: View {
                         kind: .sunset,
                         title: "选择文档…",
                         systemImage: nil,
+                        customIcon: .folder,
                         isDisabled: model.isRunning || model.isPreparingSource
                     ) { model.selectDocument() }
-                    .overlay(ReaderIconView(kind: .folder, size: 11))
                 }
 
                 // 状态反馈：加载中 / 成功 / 失败 / 空闲提示始终可见
@@ -1182,41 +1183,36 @@ struct ReaderView: View {
     private var transportRow: some View {
         HStack(spacing: 6) {
             // PRD 固定顺序：上一节 → 播放/暂停 → 关闭 → 下一节
-            ThemeButton(kind: .icon, systemImage: nil) { model.previousSegment() }
+            ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronLeft) { model.previousSegment() }
                 .help("上一节")
-                .overlay(ReaderIconView(kind: .chevronLeft, size: 13))
                 .disabled(!model.canNavigateSegments)
                 .opacity(model.canNavigateSegments ? 1 : 0.35)
 
             if isErrorState {
-                ThemeButton(kind: .neon, title: nil, systemImage: nil, minWidth: 34) { model.retry() }
+                ThemeButton(kind: .neon, title: nil, systemImage: nil, customIcon: .retry, minWidth: 34) { model.retry() }
                     .help("重试")
-                    .overlay(ReaderIconView(kind: .retry, size: 13).foregroundStyle(ReaderTheme.bg))
             } else if model.isRunning && !model.isPaused {
-                ThemeButton(kind: .neon, title: nil, systemImage: nil, minWidth: 34) { model.pause() }
+                ThemeButton(kind: .neon, title: nil, systemImage: nil, customIcon: .pause, minWidth: 34) { model.pause() }
                     .help("暂停")
-                    .overlay(ReaderIconView(kind: .pause, size: 12).foregroundStyle(ReaderTheme.bg))
             } else {
                 ThemeButton(
                     kind: .neon,
                     title: nil,
                     systemImage: nil,
+                    customIcon: .play,
                     minWidth: 34,
                     isDisabled: playDisabled
                 ) { model.startOrResume() }
                 .help(isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"))
-                .overlay(ReaderIconView(kind: .play, size: 12).foregroundStyle(ReaderTheme.bg))
             }
 
-            ThemeButton(kind: .icon, systemImage: nil) { model.closeSession() }
+            ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .close) { model.closeSession() }
                 .help("关闭")
-                .overlay(ReaderIconView(kind: .close, size: 11))
                 .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
                 .opacity((!model.hasContent && !model.isRunning && !model.isPreparingSource) ? 0.35 : 1)
 
-            ThemeButton(kind: .icon, systemImage: nil) { model.nextSegment() }
+            ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronRight) { model.nextSegment() }
                 .help("下一节")
-                .overlay(ReaderIconView(kind: .chevronRight, size: 13))
                 .disabled(!model.canNavigateSegments)
                 .opacity(model.canNavigateSegments ? 1 : 0.35)
 
@@ -1225,19 +1221,16 @@ struct ReaderView: View {
                 .frame(width: 1, height: 15)
                 .padding(.horizontal, 4)
             if isErrorState {
-                ThemeButton(kind: .glass, title: "停止", systemImage: nil) {
+                ThemeButton(kind: .glass, title: "停止", systemImage: nil, customIcon: .stop) {
                     model.stopReading()
                 }
-                .overlay(ReaderIconView(kind: .stop, size: 9))
             } else {
-                ThemeButton(kind: .glass, title: "重试", systemImage: nil, isDisabled: retryDisabled) {
+                ThemeButton(kind: .glass, title: "重试", systemImage: nil, customIcon: .retry, isDisabled: retryDisabled) {
                     model.retry()
                 }
-                .overlay(ReaderIconView(kind: .retry, size: 11))
             }
             Spacer()
-            ThemeButton(kind: .danger, title: "退出", systemImage: nil) { model.quit() }
-                .overlay(ReaderIconView(kind: .power, size: 11))
+            ThemeButton(kind: .danger, title: "退出", systemImage: nil, customIcon: .power) { model.quit() }
         }
     }
 
