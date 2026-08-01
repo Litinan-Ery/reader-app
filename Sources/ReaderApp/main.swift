@@ -1146,6 +1146,14 @@ struct ReaderView: View {
                         isDisabled: model.isRunning || model.isPreparingSource
                     ) { model.selectDocument() }
                 }
+
+                // 状态反馈：加载中 / 成功 / 失败 / 空闲提示始终可见
+                Text(model.status)
+                    .font(.system(size: 9))
+                    .foregroundStyle(isErrorState ? ReaderTheme.pink : ReaderTheme.muted)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.8] - 2026-08-01
+
+- Fix: restore visible status feedback in the source group (loading / success /
+  failure / idle messages are always shown; errors render in pink). Previously
+  model.status was only surfaced in the error toast, so a failed web load
+  appeared as "no reaction" after pasting a link.
+
 ## [0.1.0-alpha.7] - 2026-08-01
 
 - Fix: backend parse_file extension whitelist (docx/bin no longer parsed as
