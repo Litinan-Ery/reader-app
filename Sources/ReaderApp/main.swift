@@ -465,6 +465,9 @@ final class ReaderViewModel: ObservableObject {
         process.currentDirectoryURL = URL(fileURLWithPath: backendRoot)
         var environment = ProcessInfo.processInfo.environment
         environment["READER_PROJECT_ROOT"] = backendRoot
+        // The bundled backend lives inside the signed app. Never let Python
+        // create __pycache__ files there and invalidate the code signature.
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         environment["HF_HUB_OFFLINE"] = "1"
         environment["TRANSFORMERS_OFFLINE"] = "1"
         // Use the bundled model cache when present; otherwise fall back to the
