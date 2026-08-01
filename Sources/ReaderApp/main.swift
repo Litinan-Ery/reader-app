@@ -1070,22 +1070,30 @@ struct ReaderView: View {
                 center: .init(x: -0.04, y: 1.08), startRadius: 0, endRadius: 220
             )
 
-            VStack(spacing: 7) {
+            VStack(spacing: 0) {
                 chromeBar
-                sourceGroup
-                progressBlock
-                transportRow
-                bottomGrid
-                footerBar
+                VStack(spacing: 7) {
+                    sourceGroup
+                    progressBlock
+                    transportRow
+                    bottomGrid
+                    Spacer(minLength: 0)
+                    footerBar
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 9)
 
             if isErrorState {
                 errorToast
             }
         }
         .frame(width: 648, height: 351)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(ReaderTheme.border.opacity(0.85), lineWidth: 1)
+        )
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(ReaderTheme.hairline)
@@ -1100,12 +1108,12 @@ struct ReaderView: View {
 
     private var chromeBar: some View {
         HStack(spacing: 6) {
-            // room for the system traffic lights (hidden title bar)
-            Spacer().frame(width: 66)
+            TrafficLightCluster()
             Text("READER")
                 .font(.system(size: 9, weight: .bold))
                 .kerning(2.2)
                 .foregroundStyle(ReaderTheme.muted)
+                .padding(.leading, 8)
             Spacer()
             HStack(spacing: 6) {
                 StatusDot()
@@ -1115,7 +1123,8 @@ struct ReaderView: View {
             }
         }
         .frame(height: 26)
-        .padding(.trailing, 2)
+        .padding(.horizontal, 12)
+        .background(ReaderTheme.orange.opacity(0.03))
     }
 
     // MARK: - Source group
@@ -1351,7 +1360,8 @@ struct ReaderView: View {
                 .padding(9)
             }
         }
-        .frame(height: 100)
+        .frame(minHeight: 100, maxHeight: 100)
+        .layoutPriority(1)
     }
 
     // MARK: - Footer
@@ -1427,16 +1437,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.model = model
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 648, height: 351),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         window.title = "Reader App"
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = true
         window.isMovableByWindowBackground = true
-        window.contentMinSize = NSSize(width: 648, height: 351)
-        window.contentMaxSize = NSSize(width: 648, height: 351)
+        window.minSize = NSSize(width: 648, height: 351)
+        window.maxSize = NSSize(width: 648, height: 351)
+        window.setFrame(NSRect(x: 0, y: 0, width: 648, height: 351), display: false)
         window.center()
         window.contentView = NSHostingView(rootView: ReaderView(model: model))
         window.makeKeyAndOrderFront(nil)

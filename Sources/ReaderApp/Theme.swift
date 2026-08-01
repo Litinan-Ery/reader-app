@@ -369,6 +369,36 @@ struct StatusDot: View {
     }
 }
 
+struct TrafficLightCluster: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            trafficLight(color: ReaderTheme.pink, label: "关闭") {
+                NSApplication.shared.keyWindow?.close()
+            }
+            trafficLight(color: ReaderTheme.amber, label: "最小化") {
+                NSApplication.shared.keyWindow?.miniaturize(nil)
+            }
+            trafficLight(color: ReaderTheme.green, label: "缩放") {
+                // V9 是固定尺寸窗口，绿灯保留标准窗灯语义与视觉位置。
+            }
+        }
+    }
+
+    private func trafficLight(
+        color: Color,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Circle()
+                .fill(color)
+                .frame(width: 9, height: 9)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
 struct BookmarkBar: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 2)
