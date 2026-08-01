@@ -12,7 +12,29 @@ PROJECT_ROOT = Path(
         Path(__file__).resolve().parents[1],
     )
 )
-PYTHON_EXECUTABLE = str(PROJECT_ROOT / ".venv" / "bin" / "python3")
+
+
+def _resolve_python_executable(root: Path) -> str:
+    """Locate the Python runtime, preferring the bundled app layout.
+
+    Bundled layout (Resources/):
+      python/bin/python3.12            standalone runtime (macOS arm64)
+      backend/venv/bin/python3         legacy bundled venv
+    Development layout:
+      .venv/bin/python3
+    """
+    candidates = [
+        root / "python" / "bin" / "python3.12",
+        root / "backend" / "venv" / "bin" / "python3",
+        root / ".venv" / "bin" / "python3",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return str(root / ".venv" / "bin" / "python3")
+
+
+PYTHON_EXECUTABLE = _resolve_python_executable(PROJECT_ROOT)
 
 # Socket
 BASE_DIR = Path(os.environ.get("READER_BACKEND_DIR", Path.home() / ".reader"))

@@ -6,20 +6,36 @@
 ## 0. 2026-08-01 当前实际状态（以此节优先）
 
 本文件其余章节记录的是早期骨架阶段，部分“已完成/未验证”结论已经过时。
-当前工作树存在尚未提交的后续实现，实际基线为：
+当前基线（0.1.0-alpha.2，已提交）：
 
 - 已完成可更换声音样本的本地流式克隆朗读；默认使用
   `spk_1781260470.wav`，支持 WAV/FLAC/AIFF/M4A/AAC/MP3，选择结果保存在本机。
 - TXT、Markdown、原生文本 PDF 已接入统一 `ContentSnapshot` 内容块流水线。
 - 已完成公开网页入口：非持久化 WKWebView 渲染，内置 Mozilla Readability
   0.6.0 提取正文，生成不可变快照；本机/局域网地址会被拒绝。
-- 已完成开始、暂停、恢复、上一段、下一段、重试、语速、音量和退出。
-- 已为异常超长 TTS 生成设置文本长度安全上限；切段会中断旧请求且不会触发
-  `SIGPIPE` 终止应用。
-- Release 应用位于 `dist/Reader App.app`，仍依赖本工程 `.venv` 和本机模型缓存，
-  尚不是可迁移安装包。
-- 登录态 Chrome/飞书 Native Messaging、本地图片/图表视觉理解、声音档案创建、
-  60 分钟耐久测试和云端 TTS 仍未完成。
+- 已完成开始、暂停、恢复、上一段、下一段、重试、语速、音量、退出，
+  以及 PRD 新增的“关闭”按钮（复位会话：文档/链接/音色恢复可更改、
+  进度回到起点；冒烟断言 `close reset OK`）。
+- 后端启动即后台预热 TTS 引擎（工作线程执行，事件循环保持响应），
+  关闭时取消预热任务；App 就绪流程等待 `tts_ready`，后端等待窗口 12s。
+- 性能实测：模型冷加载 1.1–1.7s；热首块 p50 193–247ms / p95 196–305ms
+  （PRD ≤0.8s）；RTF 0.50–0.58（约 2 倍实时，PRD ≥1.3x）；加载后 RSS 2.7GB
+  （PRD 稳态 ≤24GB）；冒烟实测暂停 0ms、恢复 51ms、首段音频 571ms（迁移副本
+  冷路径 3848ms，PRD ≤6s）。
+- 新增工具：`benchmark_tts.py`（流式首块/p95/RTF/内存）、
+  `benchmark_endurance.py`（60 分钟耐久：播放时钟、欠载检测、暂停/恢复/退出
+  计时、内存采样）、`benchmark_wer.py`（本地 whisper-small 字错率，含繁转简
+  与中文数字归一化）、`scripts/prepare_blind_eval.py`（盲评包生成，产物在
+  `.build/blind-eval/`）。
+- Release 应用 `dist/Reader App.app`（约 644MB）已自包含：内嵌
+  python-build-standalone 运行时与全部后端依赖，可选 `BUNDLE_MODEL=1`
+  内嵌模型缓存；迁移到其他目录冒烟验证通过，不再依赖本工程 `.venv`。
+- PRD 已更新：“关闭”按钮语义；视觉模型改为本地 Ollama `minicpm-v4.6`
+  （`qwen3.5:4b-mlx` 实测声称支持 vision 但无法看图，已弃用；`minicpm-v4.6`
+  实测可正常描述图片）。
+- 未完成：登录态 Chrome/飞书 Native Messaging、视觉链路接入（Ollama
+  minicpm-v4.6 + OCR + 图片预取）、声音档案创建流程、Fish Audio 云端 TTS、
+  1.7B 高品质模式、完整验收清单（60 分钟耐久报告待收尾）。
 
 ---
 

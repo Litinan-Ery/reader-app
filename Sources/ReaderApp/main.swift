@@ -223,6 +223,36 @@ final class ReaderViewModel: ObservableObject {
         restartFromPreparedSegment(currentSegmentIndex + 1)
     }
 
+    /// PRD“关闭”按钮：结束当前朗读会话并恢复初始状态——文档重新可更改、
+    /// 粘贴链接重新可修改、参考音频恢复可更改、播放进展回到起点。
+    /// 与“退出”不同：不终止 App 与后端服务，只清理当前会话和内容快照。
+    func closeSession() {
+        cancelActiveRun()
+        playbackEngine.stop()
+
+        currentSegmentIndex = 0
+        progress = 0
+        firstAudioMs = nil
+        generationSpeed = nil
+        truncatedSegmentCount = 0
+
+        contentSnapshot = nil
+        preparedSegments = []
+        selectedDocument = "尚未选择内容"
+        webURLText = ""
+        hasContent = false
+        canNavigateSegments = false
+        segmentPosition = ""
+        isRunning = false
+        isPaused = false
+        isPreparingSource = false
+        status = "已关闭当前朗读，请选择文档或粘贴网页"
+
+        if smokeTestEnabled {
+            smokeLog("[smoke] session closed (hasContent=\(hasContent), progress=\(progress))")
+        }
+    }
+
     private func beginReading(
         snapshot: ContentSnapshot,
         startAt: Int,
@@ -337,14 +367,38 @@ final class ReaderViewModel: ObservableObject {
 
     private func launchBackend() {
         let process = Process()
-        process.executableURL = URL(
-            fileURLWithPath: readerProjectRoot + "/.venv/bin/python3"
-        )
+        let resources = Bundle.main.resourceURL
+        var backendRoot = readerProjectRoot
+        var pythonPath = readerProjectRoot + "/.venv/bin/python3"
+
+        // Prefer the bundled standalone runtime when running from the .app.
+        if let resources {
+            let bundledPython = resources.appendingPathComponent("python/bin/python3.12")
+            if FileManager.default.fileExists(atPath: bundledPython.path) {
+                pythonPath = bundledPython.path
+                backendRoot = resources.path
+            } else {
+                let bundledVenv = resources.appendingPathComponent("backend/venv/bin/python3")
+                if FileManager.default.fileExists(atPath: bundledVenv.path) {
+                    pythonPath = bundledVenv.path
+                    backendRoot = resources.path
+                }
+            }
+        }
+
+        process.executableURL = URL(fileURLWithPath: pythonPath)
         process.arguments = ["-m", "backend.server"]
-        process.currentDirectoryURL = URL(fileURLWithPath: readerProjectRoot)
+        process.currentDirectoryURL = URL(fileURLWithPath: backendRoot)
         var environment = ProcessInfo.processInfo.environment
+        environment["READER_PROJECT_ROOT"] = backendRoot
         environment["HF_HUB_OFFLINE"] = "1"
         environment["TRANSFORMERS_OFFLINE"] = "1"
+        // Use the bundled model cache when present; otherwise fall back to the
+        // user's HuggingFace cache (models must exist locally to run offline).
+        let bundledModels = URL(fileURLWithPath: backendRoot).appendingPathComponent("models")
+        if FileManager.default.fileExists(atPath: bundledModels.path) {
+            environment["HF_HOME"] = bundledModels.path
+        }
         process.environment = environment
         process.standardOutput = FileHandle.standardOutput
         process.standardError = FileHandle.standardError
@@ -361,6 +415,9 @@ final class ReaderViewModel: ObservableObject {
             guard let self else { return }
             do {
                 try self.waitForBackend()
+                // Wait for the local TTS model to finish pre-warming so the
+                // first read request gets warm-start audio (cold-start <= 6s).
+                try self.waitForTTSWarm()
                 DispatchQueue.main.async {
                     guard !self.hasContent, !self.isPreparingSource else { return }
                     self.status = "本地朗读服务已就绪，请选择文档或粘贴网页"
@@ -372,6 +429,25 @@ final class ReaderViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func waitForTTSWarm() throws {
+        var lastError: Error?
+        for _ in 0..<150 {
+            do {
+                let response = try rpcClient.ttsStatus()
+                if let engines = response.result?.dictValue?["engines"]?.arrayValue,
+                   let first = engines.first?.dictValue,
+                   let isReady = first["is_ready"]?.boolValue, isReady {
+                    return
+                }
+                lastError = ReaderError.ttsUnavailable("本地模型未就绪")
+            } catch {
+                lastError = error
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        throw lastError ?? ReaderError.ttsUnavailable("本地模型预热超时")
     }
 
     private func loadDocument(at url: URL) {
@@ -611,12 +687,25 @@ final class ReaderViewModel: ObservableObject {
                 smokeLog("[smoke] next segment")
                 self.nextSegment()
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 11.0) { [weak self] in
+                guard let self, self.hasContent || self.isRunning else { return }
+                self.closeSession()
+                let resetOK = !self.hasContent
+                    && self.progress == 0
+                    && self.selectedDocument == "尚未选择内容"
+                    && self.webURLText.isEmpty
+                    && !self.isRunning
+                    && !self.isPreparingSource
+                smokeLog("[smoke] close reset \(resetOK ? "OK" : "FAILED")")
+            }
         }
     }
 
     private func waitForBackend(runID: UUID? = nil) throws {
         var lastError: Error?
-        for _ in 0..<50 {
+        // 120 x 0.1s = 12s window; the backend may be loading the TTS model
+        // on cold start (which can take >5s under GPU load).
+        for _ in 0..<120 {
             if let runID, !isRunActive(runID) { throw ReaderError.cancelled }
             do {
                 _ = try rpcClient.getStatus()
@@ -728,6 +817,8 @@ struct ReaderView: View {
                         !model.hasContent || !model.hasVoiceSample ||
                         model.isRunning || model.isPreparingSource
                     )
+                Button("关闭") { model.closeSession() }
+                    .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
                 Spacer()
                 Button("退出") { model.quit() }
                     .keyboardShortcut("q", modifiers: .command)

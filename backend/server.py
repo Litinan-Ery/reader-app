@@ -76,23 +76,46 @@ class RPCHandler:
         self._registry = None
         self._registry_ready = False
         self._shutdown_requested = False
+        self._registry_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
-    # Engine lazy-init
+    # Engine lazy-init (with background pre-warm)
     # ------------------------------------------------------------------
     async def _ensure_registry(self):
-        """Lazily initialize the TTS engine registry."""
+        """Initialize the TTS engine registry exactly once.
+
+        Safe to call concurrently (an asyncio.Lock guards the first load).
+        """
         if self._registry is not None and self._registry_ready:
             return
-        if self._registry is None:
-            self._registry = TTSEngineRegistry()
+        async with self._registry_lock:
+            if self._registry is not None and self._registry_ready:
+                return
+            if self._registry is None:
+                self._registry = TTSEngineRegistry()
+            try:
+                # Model loading is blocking (from_pretrained) and can take
+                # several seconds; run it off the event loop so RPC requests
+                # (status, parse, etc.) stay responsive during warm-up.
+                def _load_sync():
+                    return asyncio.run(self._registry.register_default_engines())
+
+                await asyncio.to_thread(_load_sync)
+                self._registry_ready = True
+                logger.info("TTS engine registry initialized")
+            except Exception as exc:
+                logger.error("Failed to init TTS registry: %s", exc)
+                self._registry_ready = False
+
+    async def prewarm(self):
+        """Pre-load the TTS engine in the background at server startup."""
         try:
-            await self._registry.register_default_engines()
-            self._registry_ready = True
-            logger.info("TTS engine registry initialized")
+            await self._ensure_registry()
+            status = self._registry.get_status()
+            if status is not None:
+                logger.info("TTS engine pre-warmed: %s", status.engine_id)
         except Exception as exc:
-            logger.error("Failed to init TTS registry: %s", exc)
-            self._registry_ready = False
+            logger.error("TTS engine pre-warm failed: %s", exc)
 
     # ------------------------------------------------------------------
     # Dispatch
@@ -650,10 +673,17 @@ def main():
 
     async def _serve():
         await server.start()
+        # Pre-load the local TTS model in the background so the first
+        # "read" request gets warm-started audio (cold-start <= 6s PRD).
+        prewarm_task = asyncio.create_task(server._handler.prewarm())
 
         while not server.shutdown_requested:
             await asyncio.sleep(0.5)
 
+        # Cancel the pre-warm so shutdown never waits on model loading
+        # (PRD: exit and cleanup <= 1s).
+        if prewarm_task and not prewarm_task.done():
+            prewarm_task.cancel()
         await server.stop()
 
     def _signal_handler(sig, frame):
