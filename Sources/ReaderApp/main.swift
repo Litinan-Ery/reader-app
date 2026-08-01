@@ -18,6 +18,14 @@ private func isSmokeTestProcess() -> Bool {
     return String(cString: value) == "1"
 }
 
+/// Per-segment metadata used by the vision pipeline.
+private struct SegmentMeta {
+    let blockIndex: Int
+    let blockType: String
+    let imageKey: String?   // image URL or local path (image/chart blocks only)
+    let alt: String?
+}
+
 private func isNavigationSmokeTestProcess() -> Bool {
     guard let value = getenv("READER_NAVIGATION_SMOKE_TEST") else { return false }
     return String(cString: value) == "1"
@@ -57,6 +65,9 @@ final class ReaderViewModel: ObservableObject {
     private var backendProcess: Process?
     private var contentSnapshot: ContentSnapshot?
     private var preparedSegments: [String] = []
+    private var segmentMetas: [SegmentMeta] = []
+    /// Image URL/path -> description, resolved ahead of playback (PRD: 2 blocks prefetch).
+    private var imageDescriptionCache: [String: String] = [:]
     private var currentSegmentIndex = 0
     private var activeRunID: UUID?
     private var selectedVoiceSample: VoiceSample?
@@ -238,6 +249,8 @@ final class ReaderViewModel: ObservableObject {
 
         contentSnapshot = nil
         preparedSegments = []
+        segmentMetas = []
+        imageDescriptionCache = [:]
         selectedDocument = "尚未选择内容"
         webURLText = ""
         hasContent = false
@@ -516,12 +529,38 @@ final class ReaderViewModel: ObservableObject {
             guard isRunActive(runID) else { return }
 
             var segments: [String] = []
+            var metas: [SegmentMeta] = []
             for block in snapshot.blocks {
                 guard isRunActive(runID) else { return }
-                let spoken = block.spokenText
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !spoken.isEmpty else { continue }
-                segments.append(contentsOf: try rpcClient.segmentStrings(text: spoken))
+                if block.type == .image || block.type == .chart {
+                    // Image/chart blocks are spoken as one segment; the final
+                    // text ("让我来看看。{描述}") is resolved at generation time
+                    // so vision latency never stalls the audio pipeline.
+                    let placeholder = block.spokenText
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !placeholder.isEmpty else { continue }
+                    segments.append(placeholder)
+                    metas.append(SegmentMeta(
+                        blockIndex: block.index,
+                        blockType: block.type.rawValue,
+                        imageKey: (block.url?.isEmpty == false) ? block.url : nil,
+                        alt: block.alt
+                    ))
+                } else {
+                    let spoken = block.spokenText
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !spoken.isEmpty else { continue }
+                    let pieces = try rpcClient.segmentStrings(text: spoken)
+                    segments.append(contentsOf: pieces)
+                    metas.append(contentsOf: pieces.map { _ in
+                        SegmentMeta(
+                            blockIndex: block.index,
+                            blockType: block.type.rawValue,
+                            imageKey: nil,
+                            alt: nil
+                        )
+                    })
+                }
             }
             guard !segments.isEmpty else { throw ReaderError.emptyDocument }
             let firstIndex = min(max(0, startAt), segments.count - 1)
@@ -529,6 +568,7 @@ final class ReaderViewModel: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunActive(runID) else { return }
                 self.preparedSegments = segments
+                self.segmentMetas = metas
                 self.currentSegmentIndex = firstIndex
                 self.canNavigateSegments = segments.count > 1
                 self.segmentPosition = "第 \(firstIndex + 1) / \(segments.count) 段"
@@ -553,7 +593,8 @@ final class ReaderViewModel: ObservableObject {
             var truncatedSegments = 0
             for index in firstIndex..<segments.count {
                 guard isRunActive(runID) else { return }
-                let segment = segments[index]
+                let segment = try textForSegment(at: index, segments: segments)
+                prefetchImageDescriptions(around: index, total: segments.count)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.isRunActive(runID) else { return }
                     self.currentSegmentIndex = index
@@ -697,6 +738,72 @@ final class ReaderViewModel: ObservableObject {
                     && !self.isRunning
                     && !self.isPreparingSource
                 smokeLog("[smoke] close reset \(resetOK ? "OK" : "FAILED")")
+            }
+        }
+    }
+
+    // MARK: - Vision-aware segment text
+
+    /// Resolve the spoken text for a segment; image/chart segments get their
+    /// description from the local Ollama vision model (cached per image).
+    private func textForSegment(at index: Int, segments: [String]) throws -> String {
+        guard index < segmentMetas.count else { return segments[index] }
+        let meta = segmentMetas[index]
+        guard meta.blockType == "image" || meta.blockType == "chart",
+              let key = meta.imageKey, !key.isEmpty else {
+            return segments[index]
+        }
+        let description = resolveImageDescription(key: key, alt: meta.alt)
+        if smokeTestEnabled {
+            smokeLog(
+                "[smoke] image segment \(index): "
+                + (description.map { String($0.prefix(60)) } ?? "FALLBACK")
+            )
+        }
+        if let description, !description.isEmpty {
+            return "让我来看看。\(description)"
+        }
+        return "让我来看看。这张图片暂时无法读取。"
+    }
+
+    private func resolveImageDescription(key: String, alt: String?) -> String? {
+        if let cached = imageDescriptionCache[key] { return cached }
+        guard let response = describeImageRPC(key: key, alt: alt) else {
+            return nil
+        }
+        let description = response.result?.dictValue?["description"]?.stringValue
+        if let description, !description.isEmpty {
+            imageDescriptionCache[key] = description
+        }
+        return description
+    }
+
+    private func describeImageRPC(key: String, alt: String?) -> RPCResponse? {
+        if key.hasPrefix("http://") || key.hasPrefix("https://") {
+            return try? rpcClient.describeImage(imageURL: key, alt: alt ?? "")
+        }
+        return try? rpcClient.describeImage(imagePath: key, alt: alt ?? "")
+    }
+
+    /// Pre-fetch descriptions for up to two upcoming image segments so the
+    /// "让我来看看" utterance never waits on vision (PRD image prefetch).
+    private func prefetchImageDescriptions(around index: Int, total: Int) {
+        let lookahead = 2
+        let upper = min(index + lookahead, total - 1)
+        guard upper > index else { return }
+        for j in (index + 1)...upper {
+            guard j < segmentMetas.count else { continue }
+            let meta = segmentMetas[j]
+            guard let key = meta.imageKey, !key.isEmpty,
+                  imageDescriptionCache[key] == nil else { continue }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                let description = self.describeImageRPC(key: key, alt: meta.alt)?
+                    .result?.dictValue?["description"]?.stringValue
+                guard let description, !description.isEmpty else { return }
+                self.generationQueue.async {
+                    self.imageDescriptionCache[key] = description
+                }
             }
         }
     }

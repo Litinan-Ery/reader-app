@@ -143,6 +143,10 @@ class RPCHandler:
                 return await self._tts_select_engine(params, req_id)
             elif method == "status":
                 return await self._status(params, req_id)
+            elif method == "vision_status":
+                return await self._vision_status(params, req_id)
+            elif method == "describe_image":
+                return await self._describe_image(params, req_id)
             elif method == "shutdown":
                 return await self._shutdown(params, req_id)
             else:
@@ -475,6 +479,54 @@ class RPCHandler:
             "socket": SOCKET_PATH,
             "tts_ready": self._registry_ready,
         })
+
+    # ------------------------------------------------------------------
+    # Vision (local Ollama minicpm-v4.6)
+    # ------------------------------------------------------------------
+    def _get_vision_engine(self):
+        if getattr(self, "_vision_engine", None) is None:
+            from backend.vision.ollama_vision import OllamaVisionEngine
+            self._vision_engine = OllamaVisionEngine()
+        return self._vision_engine
+
+    async def _vision_status(self, params, req_id):
+        try:
+            engine = self._get_vision_engine()
+            status = await asyncio.to_thread(engine.status)
+            return _make_response(req_id, status)
+        except Exception as exc:
+            logger.exception("vision_status failed")
+            return _make_error(req_id, INTERNAL_ERROR, f"vision_status failed: {exc}")
+
+    async def _describe_image(self, params, req_id):
+        if not isinstance(params, dict):
+            return _make_error(req_id, INVALID_PARAMS, "params must be an object")
+        source = {}
+        if params.get("image_url"):
+            source["image_url"] = params["image_url"]
+        if params.get("image_path"):
+            source["image_path"] = params["image_path"]
+        if params.get("image_data"):
+            source["image_data"] = params["image_data"]
+        if not source:
+            return _make_error(
+                req_id,
+                INVALID_PARAMS,
+                "describe_image 需要 image_url / image_path / image_data 之一",
+            )
+        try:
+            engine = self._get_vision_engine()
+            result = await asyncio.to_thread(
+                engine.describe_image,
+                source,
+                alt=params.get("alt") or "",
+                context=params.get("context") or "",
+            )
+            result["model"] = engine.model
+            return _make_response(req_id, result)
+        except Exception as exc:
+            logger.exception("describe_image failed")
+            return _make_error(req_id, INTERNAL_ERROR, f"describe_image failed: {exc}")
 
     async def _shutdown(self, params, req_id):
         """Request graceful server shutdown."""

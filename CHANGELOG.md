@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.0-alpha.3] - 2026-08-01
+
+- Vision chain (PRD: local Ollama minicpm-v4.6):
+  - New `backend/vision/ollama_vision.py` engine: Ollama /api/chat, keep-alive
+    warm model, num_ctx cap, image download without cookies (http only),
+    resize + JPEG <= 512KB, automatic 2x upscale for small images,
+    simplified-Chinese enforcement with one English-output retry, and graceful
+    "这张图片暂时无法读取" fallback.
+  - Backend RPC: `vision_status` and `describe_image` (image_url / image_path /
+    image_data), executed off the event loop.
+  - App: image/chart blocks resolve their description ahead of playback with a
+    2-block prefetch cache; the utterance becomes "让我来看看。{描述}".
+  - Benchmarks: `benchmark_vision.py` reports warm p50/p95 latency and
+    chart/table fact accuracy. Synthetic test images now use a real CJK font
+    (Hiragino Sans GB) - the earlier 0% table score was a broken test image.
+  - Measured (battery power): chart fact 100%, table fact 100% (9/9 x3);
+    warm p95 6.3s (PRD <= 5s; re-measure on AC power).
+  - Unit tests: 6 new vision tests (fake Ollama HTTP server), 15 total pass.
+
 ## [0.1.0-alpha.2] - 2026-08-01
 
 - Add PRD “关闭” button: resets the reading session (document / link / voice

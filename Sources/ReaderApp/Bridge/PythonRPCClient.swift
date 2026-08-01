@@ -179,6 +179,26 @@ final class PythonRPCClient {
         )
     }
 
+    func visionStatus() throws -> RPCResponse {
+        try sendRequest(method: "vision_status")
+    }
+
+    /// Describe an image with the local Ollama vision model.
+    /// Pass either imageURL (http/https) or imagePath (local file).
+    func describeImage(
+        imageURL: String? = nil,
+        imagePath: String? = nil,
+        alt: String = "",
+        context: String = ""
+    ) throws -> RPCResponse {
+        var params: [String: AnyCodable] = [:]
+        if let imageURL { params["image_url"] = .string(imageURL) }
+        if let imagePath { params["image_path"] = .string(imagePath) }
+        if !alt.isEmpty { params["alt"] = .string(alt) }
+        if !context.isEmpty { params["context"] = .string(context) }
+        return try sendRequest(method: "describe_image", params: .dict(params))
+    }
+
     func sendShutdown() throws -> RPCResponse {
         try sendRequest(method: "shutdown")
     }

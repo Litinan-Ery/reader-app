@@ -39,9 +39,18 @@
 - PRD 已更新：“关闭”按钮语义；视觉模型改为本地 Ollama `minicpm-v4.6`
   （`qwen3.5:4b-mlx` 实测声称支持 vision 但无法看图，已弃用；`minicpm-v4.6`
   实测可正常描述图片）。
-- 未完成：登录态 Chrome/飞书 Native Messaging、视觉链路接入（Ollama
-  minicpm-v4.6 + OCR + 图片预取）、声音档案创建流程、Fish Audio 云端 TTS、
-  1.7B 高品质模式、完整验收清单（60 分钟耐久报告待收尾）。
+- 视觉链路已接入（P1）：`backend/vision/ollama_vision.py` 通过本地 Ollama
+  调用 minicpm-v4.6（keep_alive 常驻、num_ctx 限长、小图自动 2x 放大、
+  ≤512KB JPEG、中文强制+英文重试、失败降级“这张图片暂时无法读取”）；
+  后端 RPC `vision_status` / `describe_image`；App 对 image/chart 块在播放前
+  解析描述（2 块预取缓存），朗读文本为“让我来看看。{描述}”。
+  实测（电池模式）：图表事实 100%、表格事实 100%（9/9×3）、暖 p95 6.3s
+  （PRD ≤5s，交流电下复测）。视觉基准 `benchmark_vision.py`，合成图必须用
+  真实中文字体（Hiragino Sans GB），此前 0% 是测试图字体损坏所致。
+  依赖：本机 Ollama 运行且已拉取 `minicpm-v4.6:q8_0`。
+- 未完成：登录态 Chrome/飞书 Native Messaging、macOS Vision OCR 接入、
+  声音档案创建流程、Fish Audio 云端 TTS、1.7B 高品质模式、完整验收清单
+  （60 分钟耐久报告待交流电复测）。
 
 ---
 

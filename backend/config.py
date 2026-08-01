@@ -60,10 +60,15 @@ MLX_TTS_HQ_MODEL_PATH = os.environ.get(
     "READER_TTS_HQ_MODEL",
     "mlx-community/Qwen3-TTS-24Hz-1.7B",  # HF repo ID; 1.7B high-quality variant
 )
-GEMMA4_MODEL_PATH = os.environ.get(
-    "READER_VISION_MODEL",
-    str(Path.home() / ".cache/reader/models/gemma4-vision"),
-)
+# Local Ollama vision service (PRD: minicpm-v4.6 via Ollama; qwen3.5-mlx
+# was evaluated but cannot actually see images, so it is not used).
+OLLAMA_BASE_URL = os.environ.get("READER_OLLAMA_URL", "http://127.0.0.1:11434")
+OLLAMA_VISION_MODEL = os.environ.get("READER_VISION_MODEL", "minicpm-v4.6:q8_0")
+OLLAMA_NUM_CTX = int(os.environ.get("READER_OLLAMA_NUM_CTX", "8192"))
+OLLAMA_KEEP_ALIVE = os.environ.get("READER_OLLAMA_KEEP_ALIVE", "30m")
+OLLAMA_TIMEOUT_SEC = float(os.environ.get("READER_OLLAMA_TIMEOUT_SEC", "30"))
+OLLAMA_IMAGE_MAX_DIM = int(os.environ.get("READER_OLLAMA_IMAGE_MAX_DIM", "1280"))
+VISION_DESCRIPTION_MAX_CHARS = int(os.environ.get("READER_VISION_DESC_MAX_CHARS", "300"))
 
 # Voice profile storage
 VOICE_CACHE_DIR = str(BASE_DIR / "voice_profiles")
