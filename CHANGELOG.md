@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.0-alpha.11] - 2026-08-02
+
+- Play/pause button brightened (Tokyo Night): neon gradient now runs blue ->
+  cyan -> near-white with a bright edge border and stronger outer glow; icon
+  stays dark navy for contrast. Two states (play triangle / pause bars) each
+  with hover brighten + glow + lift.
+- Design v9 mockup includes a 4-state demo strip (play/pause default+hover).
+
 ## [0.1.0-alpha.10] - 2026-08-02
 
 - Fix design/implementation inconsistencies found by local vision model

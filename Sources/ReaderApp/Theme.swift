@@ -25,9 +25,10 @@ enum ReaderTheme {
         startPoint: .leading, endPoint: .trailing
     )
     static let neon = LinearGradient(
-        colors: [blue, cyan],
+        colors: [blue, cyan, Color(red: 179/255, green: 236/255, blue: 1)],
         startPoint: .leading, endPoint: .trailing
     )
+    static let neonEdge = Color(red: 190/255, green: 240/255, blue: 1)
     static let sunsetText = LinearGradient(
         colors: [Color(red: 1, green: 217/255, blue: 168/255), pink],
         startPoint: .leading, endPoint: .trailing
@@ -165,7 +166,7 @@ struct ThemeButton: View {
                 }
             )
             .foregroundStyle(foreground)
-            .shadow(color: glow, radius: hover ? 10 : 0)
+            .shadow(color: glow, radius: kind == .neon ? (hover ? 14 : 8) : (hover ? 10 : 0))
             .scaleEffect(isPressed ? 0.97 : 1)
         }
         .buttonStyle(PlainButtonStyle())
@@ -188,7 +189,7 @@ struct ThemeButton: View {
 
     private var border: Color {
         switch kind {
-        case .neon: return ReaderTheme.cyan.opacity(0.65)
+        case .neon: return ReaderTheme.neonEdge.opacity(0.9)
         case .sunset: return ReaderTheme.orange.opacity(hover ? 1 : 0.35)
         case .glass: return hover ? ReaderTheme.pink.opacity(0.5) : ReaderTheme.border
         case .ghost: return .clear
@@ -210,7 +211,7 @@ struct ThemeButton: View {
 
     private var glow: Color {
         switch kind {
-        case .neon: return ReaderTheme.cyan.opacity(hover ? 0.55 : 0.25)
+        case .neon: return ReaderTheme.cyan.opacity(hover ? 0.8 : 0.5)
         case .sunset: return ReaderTheme.pink.opacity(hover ? 0.28 : 0)
         case .glass: return ReaderTheme.pink.opacity(hover ? 0.18 : 0)
         case .ghost, .danger: return .clear
