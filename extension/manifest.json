@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Reader App 朗读助手",
+  "version": "0.1.0",
+  "description": "将当前网页或选中文字交给本地 Reader App 朗读",
+  "permissions": ["activeTab", "scripting", "contextMenus", "nativeMessaging"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "朗读当前页"
+  },
+  "commands": {
+    "read-page": {
+      "suggested_key": { "default": "Alt+Shift+R" },
+      "description": "朗读当前页"
+    },
+    "read-selection": {
+      "suggested_key": { "default": "Alt+Shift+E" },
+      "description": "朗读选中文字"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# Reader App backend runtime (pinned; verified on macOS 15 arm64, Python 3.12)
+mlx==0.32.0
+mlx-metal==0.32.0
+mlx-audio==0.4.6
+mlx-lm==0.31.3
+numpy==2.5.1
+pymupdf==1.28.0
+soundfile==0.14.0
+huggingface_hub==1.26.0
+transformers==5.12.1
+safetensors==0.8.0
+tokenizers==0.22.2
+protobuf==7.35.1
+miniaudio==1.71
+opencc-python-reimplemented==0.1.7
+pillow==11.3.0

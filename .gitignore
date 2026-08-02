@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.DS_Store
+*.sock
+*.bin
+.reader/
+.build/
+.venv/
+dist/
+benchmark_output.wav
+.gstack/
