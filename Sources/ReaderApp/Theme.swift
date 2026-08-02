@@ -94,8 +94,6 @@ struct GlassPanel<Content: View>: View {
                         ))
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(ReaderTheme.panel.opacity(0.55))
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(.ultraThinMaterial)
                     // 45° highlight
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .fill(LinearGradient(
@@ -136,6 +134,8 @@ struct ThemeButton: View {
     var width: CGFloat? = nil
     var height: CGFloat = 30
     var iconSize: CGFloat = 11
+    var fontSize: CGFloat = 11
+    var contentPadding: CGFloat? = nil
     var drawsBorder: Bool = true
     var isDisabled: Bool = false
     let action: () -> Void
@@ -154,7 +154,7 @@ struct ThemeButton: View {
                 }
                 if let title {
                     Text(title)
-                        .font(.system(size: 11, weight: kind == .neon ? .bold : .medium))
+                        .font(.system(size: fontSize, weight: kind == .neon ? .bold : .medium))
                 }
             }
             .frame(maxWidth: kind == .sunset ? .infinity : nil, maxHeight: .infinity)
@@ -202,7 +202,8 @@ struct ThemeButton: View {
     }
 
     private var horizontalPadding: CGFloat {
-        (kind == .icon || title == nil || width != nil) ? 0 : 10
+        if let contentPadding { return contentPadding }
+        return (kind == .icon || title == nil || width != nil) ? 0 : 10
     }
 
     @ViewBuilder
@@ -396,6 +397,336 @@ struct SunsetProgressBar: View {
 
 // MARK: - Status dot / bookmark / tag
 
+/// 原生鼠标命中面：Reader 主窗口允许拖动背景，SwiftUI 透明层或普通
+/// DragGesture 会被窗口拖动仲裁抢走。NSView 显式拒绝移动窗口，并完整
+/// 接收 mouseDown → mouseDragged → mouseUp 生命周期。
+private struct SeekThumbMouseSurface: NSViewRepresentable {
+    let fraction: Double
+    let barWidth: CGFloat
+    let enabled: Bool
+    let onHover: (Bool) -> Void
+    let onPreview: (Double) -> Void
+    let onCommit: (Double) -> Void
+
+    func makeNSView(context: Context) -> SeekThumbMouseView {
+        let view = SeekThumbMouseView()
+        view.configure(
+            fraction: fraction,
+            barWidth: barWidth,
+            enabled: enabled,
+            onHover: onHover,
+            onPreview: onPreview,
+            onCommit: onCommit
+        )
+        return view
+    }
+
+    func updateNSView(_ view: SeekThumbMouseView, context: Context) {
+        view.configure(
+            fraction: fraction,
+            barWidth: barWidth,
+            enabled: enabled,
+            onHover: onHover,
+            onPreview: onPreview,
+            onCommit: onCommit
+        )
+    }
+}
+
+private final class SeekThumbMouseView: NSView {
+    private var currentFraction = 0.0
+    private var barWidth: CGFloat = 1
+    private var interactionEnabled = false
+    private var dragStartFraction = 0.0
+    private var dragStartWindowX: CGFloat = 0
+    private var isTrackingDrag = false
+    private var hoverHandler: (Bool) -> Void = { _ in }
+    private var previewHandler: (Double) -> Void = { _ in }
+    private var commitHandler: (Double) -> Void = { _ in }
+    private var pointerTrackingArea: NSTrackingArea?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+
+    func configure(
+        fraction: Double,
+        barWidth: CGFloat,
+        enabled: Bool,
+        onHover: @escaping (Bool) -> Void,
+        onPreview: @escaping (Double) -> Void,
+        onCommit: @escaping (Double) -> Void
+    ) {
+        if !isTrackingDrag {
+            currentFraction = min(1, max(0, fraction))
+        }
+        self.barWidth = max(1, barWidth)
+        interactionEnabled = enabled
+        hoverHandler = onHover
+        previewHandler = onPreview
+        commitHandler = onCommit
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard interactionEnabled else { return nil }
+        return containsPointer(point) ? self : nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTrackingArea {
+            removeTrackingArea(pointerTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard interactionEnabled else { return }
+        hoverHandler(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverHandler(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard interactionEnabled else { return }
+        window?.makeFirstResponder(self)
+        isTrackingDrag = true
+        dragStartFraction = currentFraction
+        dragStartWindowX = event.locationInWindow.x
+        hoverHandler(true)
+        onPreview(targetFraction(for: event))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard interactionEnabled, isTrackingDrag else { return }
+        onPreview(targetFraction(for: event))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isTrackingDrag else { return }
+        let finalFraction = targetFraction(for: event)
+        isTrackingDrag = false
+        currentFraction = finalFraction
+        let localPoint = convert(event.locationInWindow, from: nil)
+        hoverHandler(containsPointer(localPoint))
+        onCommit(finalFraction)
+    }
+
+    private func targetFraction(for event: NSEvent) -> Double {
+        let delta = Double((event.locationInWindow.x - dragStartWindowX) / barWidth)
+        return min(1, max(0, dragStartFraction + delta))
+    }
+
+    private func containsPointer(_ point: NSPoint) -> Bool {
+        guard bounds.width > 0, bounds.height > 0 else { return false }
+        let radiusX = bounds.width / 2
+        let radiusY = bounds.height / 2
+        let dx = (point.x - bounds.midX) / radiusX
+        let dy = (point.y - bounds.midY) / radiusY
+        return dx * dx + dy * dy <= 1
+    }
+
+    private func onPreview(_ fraction: Double) {
+        previewHandler(fraction)
+    }
+
+    private func onCommit(_ fraction: Double) {
+        commitHandler(fraction)
+    }
+}
+
+/// P0-B 可拖动进度条（PRD 界面规范）：
+/// 可见轨道 3px；拖点使用 20×16px 圆形热区，默认 7px，
+/// hover/拖动时 11px + 蓝青聚焦环；
+/// 拖拽中显示 preview（不触发生成）；方向键按上一句/下一句微调；
+/// 内容索引不可用时禁用并降为 55% 透明度。
+struct SunsetSeekBar: View {
+    let progress: Double
+    let preview: Double?
+    let previewLabel: String?
+    let canSeek: Bool
+    var dimmed: Bool = false
+    let onPreview: (Double) -> Void
+    let onCommit: (Double) -> Void
+    let onStep: (Int) -> Void
+
+    @State private var dragging = false
+    @State private var hovering = false
+    @FocusState private var focused: Bool
+
+    /// 拖点是否可见：有进度 / 拖拽预览 / 悬停 / 键盘聚焦都显示。
+    /// 关键：seek 提交后 progress 归 0 且 preview 清空，此时悬停与拖动
+    /// 仍应能看到光圈（否则“光圈消失”）。
+    private var dotVisible: Bool {
+        progress > 0 || preview != nil || dragging || hovering || focused
+    }
+
+    var body: some View {
+        // 鼠标交互只归圆形拖点所有：必须从拖点按下才建立拖动会话；
+        // 3px 轨道只负责渲染，不支持点击跳转。键盘仍由外层接收。
+        GeometryReader { geo in
+            let width = geo.size.width
+            let fraction = min(1.0, max(0.0, preview ?? progress))
+            let x = width * fraction
+            let dotSize: CGFloat = (dragging || hovering || focused) ? 11 : 7
+            // 端点处把 20×16px 热区向轨道内收 4px，确保 0%/100%
+            // 的圆点仍可完整命中，同时视觉圆点继续对齐轨道端点。
+            let hotspotX = min(max(4, x), max(4, width - 4))
+
+            ZStack(alignment: .leading) {
+                // 可见轨道（始终 3px）
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(ReaderTheme.orange.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3)
+                            .stroke(ReaderTheme.orange.opacity(0.14), lineWidth: 1)
+                    )
+                    .frame(height: 3)
+                    .frame(maxHeight: .infinity, alignment: .center)
+                // 日落填充（完成态绿金）
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(progress >= 1
+                        ? LinearGradient(
+                            colors: [ReaderTheme.green, ReaderTheme.amber],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                        : ReaderTheme.sunset)
+                    .frame(width: x, height: 3)
+                    .shadow(color: ReaderTheme.orange.opacity(0.5), radius: 4)
+                    .frame(maxHeight: .infinity, alignment: .center)
+                // 发光拖点（车尾灯）只负责渲染；原生 NSView 命中面
+                // 在同一位置接收鼠标生命周期并阻止窗口背景拖动。
+                ZStack {
+                    Circle()
+                        .fill(dragging
+                            ? Color(red: 1, green: 0.98, blue: 0.9)
+                            : (progress >= 1
+                                ? Color(red: 234 / 255, green: 255 / 255, blue: 207 / 255)
+                                : Color(red: 1, green: 217 / 255, blue: 168 / 255)))
+                        .frame(width: dotSize, height: dotSize)
+                        .shadow(
+                            color: (progress >= 1 ? ReaderTheme.green : ReaderTheme.orange)
+                                .opacity(dragging ? 1.0 : 0.8),
+                            radius: dragging ? 6 : 4
+                        )
+                        .overlay(
+                            // 蓝青聚焦环（拖拽 / 键盘聚焦 / 悬停）
+                            Circle()
+                                .stroke(
+                                    LinearGradient(
+                                        colors: [ReaderTheme.blue, ReaderTheme.cyan],
+                                        startPoint: .leading, endPoint: .trailing
+                                    ),
+                                    lineWidth: 1.4
+                                )
+                                .frame(width: dotSize + 6, height: dotSize + 6)
+                                .opacity((focused || dragging || hovering) ? 1 : 0)
+                        )
+                        .opacity(dotVisible ? 1 : 0)
+                }
+                    .frame(width: 20, height: 16)
+                    .position(x: hotspotX, y: geo.size.height / 2)
+                    .allowsHitTesting(false)
+
+                SeekThumbMouseSurface(
+                    fraction: fraction,
+                    barWidth: width,
+                    enabled: canSeek && !dimmed,
+                    onHover: { hovering = $0 },
+                    onPreview: { target in
+                        dragging = true
+                        onPreview(target)
+                    },
+                    onCommit: { target in
+                        // mouse-up 即结束拖动捕获；提交只发生一次。
+                        dragging = false
+                        onCommit(target)
+                    }
+                )
+                    .frame(width: 20, height: 16)
+                    .position(x: hotspotX, y: geo.size.height / 2)
+                    .allowsHitTesting(canSeek && !dimmed)
+                    .zIndex(3)
+
+                if preview != nil, let previewLabel {
+                    VStack(spacing: -2) {
+                        Text(previewLabel)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(ReaderTheme.text)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(
+                                ReaderTheme.panel,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(ReaderTheme.border, lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                        Rectangle()
+                            .fill(ReaderTheme.panel)
+                            .frame(width: 7, height: 7)
+                            .rotationEffect(.degrees(45))
+                            .overlay(
+                                Rectangle()
+                                    .stroke(ReaderTheme.border, lineWidth: 0.8)
+                                    .rotationEffect(.degrees(45))
+                            )
+                    }
+                    .fixedSize()
+                    .position(
+                        x: min(max(92, x), max(92, width - 92)),
+                        y: -15
+                    )
+                    .allowsHitTesting(false)
+                    .zIndex(2)
+                }
+            }
+        }
+        .frame(height: 16)
+        .contentShape(Rectangle())     // 键盘聚焦区；鼠标 seek 仍只由圆点接收
+        .focusable(canSeek)
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.leftArrow) { onStep(-1); return .handled }
+        .onKeyPress(.rightArrow) { onStep(1); return .handled }
+        .allowsHitTesting(canSeek && !dimmed)
+        .opacity((dimmed || !canSeek) ? 0.55 : 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("朗读进度")
+        .accessibilityValue("\(Int(min(1, max(0, preview ?? progress)) * 100))%")
+        .accessibilityHint(canSeek ? "将鼠标移到圆点后按住拖动，或使用左右方向键按节调整" : "内容索引就绪后可调整")
+        .accessibilityAdjustableAction { direction in
+            guard canSeek && !dimmed else { return }
+            switch direction {
+            case .increment:
+                onStep(1)
+            case .decrement:
+                onStep(-1)
+            @unknown default:
+                break
+            }
+        }
+    }
+}
+
 struct StatusDot: View {
     var body: some View {
         Circle()
@@ -495,7 +826,7 @@ struct SunsetSun: View {
 struct ReaderIconView: View {
     enum Kind {
         case play, pause, stop, chevronLeft, chevronRight, close, retry, power
-        case globe, folder, doc, waveform, speaker, check, alert
+        case globe, folder, doc, waveform, speaker, check, alert, gear, eye
     }
 
     let kind: Kind
@@ -673,6 +1004,40 @@ struct ReaderIconView: View {
                         .fill(.foreground)
                         .frame(width: max(1.5, line), height: max(1.5, line))
                         .offset(y: size * 0.3)
+                }
+            case .gear:
+                ZStack {
+                    Circle()
+                        .stroke(.foreground, lineWidth: line)
+                        .frame(width: size * 0.58, height: size * 0.58)
+                    Circle()
+                        .fill(.foreground)
+                        .frame(width: size * 0.16, height: size * 0.16)
+                    ForEach(0..<8, id: \.self) { i in
+                        Rectangle()
+                            .fill(.foreground)
+                            .frame(width: max(1.4, size * 0.11), height: size * 0.2)
+                            .offset(y: -size * 0.36)
+                            .rotationEffect(.degrees(Double(i) * 45))
+                    }
+                }
+            case .eye:
+                ZStack {
+                    Path { p in
+                        p.move(to: CGPoint(x: size * 0.04, y: size * 0.5))
+                        p.addQuadCurve(
+                            to: CGPoint(x: size * 0.96, y: size * 0.5),
+                            control: CGPoint(x: size * 0.5, y: size * 0.88)
+                        )
+                        p.addQuadCurve(
+                            to: CGPoint(x: size * 0.04, y: size * 0.5),
+                            control: CGPoint(x: size * 0.5, y: size * 0.12)
+                        )
+                    }
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    Circle()
+                        .fill(.foreground)
+                        .frame(width: size * 0.24, height: size * 0.24)
                 }
             }
         }

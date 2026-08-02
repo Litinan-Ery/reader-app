@@ -55,6 +55,10 @@ class _FakeRegistry:
     def get_active_engine(self):
         return self.engine
 
+    def resolve_engine_for_session(self, session_id=None):
+        # P0-A: 无 session_id 时回退全局 active 引擎（与真实注册表一致）
+        return self.get_active_engine()
+
 
 class TextAndVoiceContractTests(unittest.TestCase):
     def test_chinese_sentences_split_without_spaces(self):

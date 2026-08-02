@@ -14,6 +14,7 @@ import signal
 import struct
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -24,8 +25,22 @@ from backend.parser.txt_parser import parse_txt, parse_txt_content
 from backend.parser.markdown_parser import parse_markdown, parse_markdown_content
 from backend.parser.pdf_parser import parse_pdf, parse_pdf_content
 from backend.parser.text_segmenter import segment_text, segment_blocks
-from backend.tts.registry import TTSEngineRegistry
+from backend.tts.registry import TTSEngineRegistry, SessionError
 from backend.tts.engine_base import TTSConfig
+from backend.tts.engine_config import (
+    ALIYUN_MODEL_ID,
+    ENGINE_ALIYUN_REALTIME,
+    ERROR_CREDENTIALS_MISSING,
+    ERROR_ENGINE_NOT_CONFIGURED,
+    ERROR_ENGINE_UNAVAILABLE,
+    STATUS_CONNECTED,
+    STATUS_UNCONFIGURED,
+    STATUS_UNAVAILABLE,
+    credential_store,
+    get_catalog_entry,
+    mask_credential,
+    mask_error_message,
+)
 
 logger = logging.getLogger("reader.server")
 
@@ -80,6 +95,8 @@ class RPCHandler:
         self._registry_ready = False
         self._shutdown_requested = False
         self._registry_lock = asyncio.Lock()
+        # request_id -> engine（P0-C tts_cancel 用）
+        self._active_requests: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Engine lazy-init (with background pre-warm)
@@ -144,6 +161,20 @@ class RPCHandler:
                 return await self._tts_generate(params, req_id)
             elif method == "tts_select_engine":
                 return await self._tts_select_engine(params, req_id)
+            elif method == "tts_list_engines":
+                return await self._tts_list_engines(params, req_id)
+            elif method == "tts_set_credentials":
+                return await self._tts_set_credentials(params, req_id)
+            elif method == "tts_validate_config":
+                return await self._tts_validate_config(params, req_id)
+            elif method == "voice_enroll":
+                return await self._voice_enroll(params, req_id)
+            elif method == "tts_begin_session":
+                return await self._tts_begin_session(params, req_id)
+            elif method == "tts_end_session":
+                return await self._tts_end_session(params, req_id)
+            elif method == "tts_cancel":
+                return await self._tts_cancel(params, req_id)
             elif method == "status":
                 return await self._status(params, req_id)
             elif method == "vision_status":
@@ -327,26 +358,54 @@ class RPCHandler:
             return _make_error(req_id, RUNTIME_ERROR, str(exc))
 
     async def stream_tts(self, params):
-        """Yield transport-ready PCM chunks for one cloned-voice segment."""
+        """Yield transport-ready PCM chunks for one cloned-voice segment.
+
+        P0-A: 携带 `session_id` 时按会话锁定引擎解析（PRD 引擎锁定），
+        无 session_id 时回退全局 active 引擎（旧接口兼容/测试）。
+        """
         text = params.get("text", "").strip()
-        voice_profile_id = params.get("voice_profile_id", "")
         if not text:
             raise ValueError("Missing text")
-        if not voice_profile_id:
-            raise ValueError("A cloned-voice reference audio file is required")
 
         await self._ensure_registry()
         if self._registry is None or not self._registry_ready:
             raise RuntimeError("TTS engine not available")
-        engine = self._registry.get_active_engine()
-        if engine is None:
-            raise RuntimeError("No active TTS engine")
+        session_id = params.get("session_id") or None
+        request_id = params.get("request_id") or ""
+        engine = self._registry.resolve_engine_for_session(session_id)
+
+        # P0-C：会话锁定的云端引擎必须携带 VoiceProfile 克隆音色 ID
+        provider_voice_id = ""
+        if session_id:
+            session = self._registry.get_session(session_id)
+            if session:
+                provider_voice_id = session.get("provider_voice_id", "")
+
+        if request_id:
+            self._active_requests[request_id] = engine
+        try:
+            async for chunk in self._stream_tts_with_engine(
+                engine, params, provider_voice_id, request_id
+            ):
+                yield chunk
+        finally:
+            if request_id:
+                self._active_requests.pop(request_id, None)
+
+    async def _stream_tts_with_engine(
+        self, engine, params, provider_voice_id: str, request_id: str
+    ):
+        text = params.get("text", "").strip()
+        if not text:
+            raise ValueError("Missing text")
 
         config = TTSConfig(
             text=text,
-            voice_profile_id=voice_profile_id,
+            voice_profile_id=params.get("voice_profile_id", ""),
             speed=float(params.get("speed", 1.0)),
             sample_rate=int(params.get("sample_rate", 24000)),
+            provider_voice_id=provider_voice_id,
+            request_id=request_id,
         )
         started = asyncio.get_running_loop().time()
         chunk_index = 0
@@ -389,6 +448,214 @@ class RPCHandler:
             "warning": warning,
         }
 
+    async def _tts_list_engines(self, params, req_id):
+        """Return the stable three-engine catalog (settings module)."""
+        try:
+            await self._ensure_registry()
+            if self._registry is None:
+                return _make_error(req_id, RUNTIME_ERROR, "Registry not available")
+            return _make_response(req_id, {"engines": self._registry.list_catalog()})
+        except Exception as exc:
+            logger.exception("tts_list_engines failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_set_credentials(self, params, req_id):
+        """Inject in-memory cloud credentials (short-lived auth context).
+
+        凭证只保存在后端进程内存，绝不写盘、绝不进日志、绝不进缓存键；
+        仅记录脱敏摘要（末四位）。
+        """
+        engine_id = params.get("engine_id", "")
+        if get_catalog_entry(engine_id) is None:
+            return _make_error(req_id, INVALID_PARAMS, "未知引擎: %s" % engine_id)
+        credentials = {}
+        if params.get("api_key"):
+            credentials["api_key"] = str(params["api_key"])
+        if params.get("app_id"):
+            credentials["app_id"] = str(params["app_id"])
+        if params.get("access_token"):
+            credentials["access_token"] = str(params["access_token"])
+        credential_store.set_credentials(engine_id, credentials)
+        logger.info(
+            "tts_set_credentials engine=%s (in-memory only, masked=%s)",
+            engine_id,
+            credential_store.mask_summary(engine_id),
+        )
+        return _make_response(req_id, {"stored": True, "engine_id": engine_id})
+
+    async def _voice_enroll(self, params, req_id):
+        """创建云端克隆音色：本地素材 → 阿里云百炼 Voice ID（§11.3）。
+
+        凭证复用进程内注入的 DashScope API Key；录音内容不写日志；
+        voice_id 与错误详情一律脱敏。耗时网络操作在 to_thread 中执行。
+        """
+        audio_path = str(params.get("audio_path", "")).strip()
+        preferred_name = str(params.get("preferred_name", "")).strip()
+        if not audio_path:
+            return _make_error(req_id, INVALID_PARAMS, "缺少 audio_path")
+
+        creds = credential_store.get_credentials(ENGINE_ALIYUN_REALTIME)
+        api_key = creds.get("api_key", "")
+        if not api_key:
+            return _make_response(req_id, {
+                "status": "error",
+                "voice_id": "",
+                "target_model": ALIYUN_MODEL_ID,
+                "message": "未配置 DashScope API Key",
+                "error_code": ERROR_CREDENTIALS_MISSING,
+            })
+
+        def _enroll_sync():
+            from backend.voice_profile.cloud_enroll import enroll_voice
+            return enroll_voice(api_key, audio_path, preferred_name or None)
+
+        try:
+            result = await asyncio.to_thread(_enroll_sync)
+        except Exception as exc:  # noqa: BLE001 - RPC 层兜底
+            logger.exception("voice_enroll failed req=%s", req_id)
+            result = {
+                "status": "error",
+                "voice_id": "",
+                "target_model": ALIYUN_MODEL_ID,
+                "message": mask_error_message(str(exc)),
+                "error_code": ERROR_ENGINE_UNAVAILABLE,
+            }
+        if result.get("status") == "ok":
+            logger.info(
+                "voice_enroll ok req=%s voice(masked)=%s",
+                req_id, mask_credential(result.get("voice_id", "")),
+            )
+        else:
+            logger.info(
+                "voice_enroll failed req=%s code=%s",
+                req_id, result.get("error_code", ""),
+            )
+        return _make_response(req_id, result)
+
+    async def _tts_validate_config(self, params, req_id):
+        """Minimal connection check for a cloud engine (no content uploaded).
+
+        使用 Swift 注入的进程内凭证；返回分类状态与脱敏消息。
+        """
+        engine_id = params.get("engine_id", "")
+        entry = get_catalog_entry(engine_id)
+        if entry is None:
+            return _make_error(req_id, INVALID_PARAMS, "未知引擎: %s" % engine_id)
+        if entry.local_internal_id is not None:
+            return _make_response(req_id, {
+                "status": STATUS_CONNECTED,
+                "message": "本地引擎无需验证",
+                "validated_at": None,
+            })
+        if not credential_store.has_credentials(engine_id):
+            return _make_response(req_id, {
+                "status": STATUS_UNCONFIGURED,
+                "message": "未配置凭证",
+                "error_code": ERROR_ENGINE_NOT_CONFIGURED,
+                "validated_at": None,
+            })
+
+        def _validate_sync():
+            from backend.tts.validators import validate_aliyun, validate_volcengine
+            creds = credential_store.get_credentials(engine_id)
+            if entry.provider == "aliyun":
+                return validate_aliyun(creds.get("api_key", ""))
+            if entry.provider == "volcengine":
+                return validate_volcengine(
+                    creds.get("app_id", ""), creds.get("access_token", "")
+                )
+            return STATUS_UNAVAILABLE, "未知提供商", ERROR_ENGINE_UNAVAILABLE
+
+        try:
+            status, message, error_code = await asyncio.to_thread(_validate_sync)
+        except Exception as exc:
+            logger.exception("tts_validate_config failed engine=%s", engine_id)
+            status, message, error_code = (
+                STATUS_UNAVAILABLE,
+                mask_error_message(str(exc)),
+                ERROR_ENGINE_UNAVAILABLE,
+            )
+        logger.info(
+            "tts_validate_config engine=%s -> status=%s", engine_id, status
+        )
+        return _make_response(req_id, {
+            "status": status,
+            "message": message,
+            "error_code": error_code or None,
+            "validated_at": (
+                datetime.now(timezone.utc).isoformat()
+                if status == STATUS_CONNECTED else None
+            ),
+        })
+
+    async def _tts_begin_session(self, params, req_id):
+        """Lock a TTS engine for a playback session (PRD hard constraint).
+
+        P0-C：云端引擎必须携带 VoiceProfile 中已授权的克隆音色 ID。
+        """
+        session_id = params.get("session_id", "")
+        engine_id = params.get("engine_id", "")
+        provider_voice_id = params.get("provider_voice_id", "") or ""
+        if not session_id or not engine_id:
+            return _make_error(req_id, INVALID_PARAMS, "Missing session_id / engine_id")
+        try:
+            await self._ensure_registry()
+            if self._registry is None:
+                return _make_error(req_id, RUNTIME_ERROR, "Registry not available")
+            result = self._registry.begin_session(
+                session_id, engine_id, provider_voice_id
+            )
+            if not result.get("ok"):
+                return _make_error(
+                    req_id, RUNTIME_ERROR, result.get("message", "锁定失败"),
+                    data={"error_code": result.get("error_code")},
+                )
+            return _make_response(req_id, result)
+        except Exception as exc:
+            logger.exception("tts_begin_session failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_end_session(self, params, req_id):
+        """Release a locked TTS session."""
+        session_id = params.get("session_id", "")
+        if not session_id:
+            return _make_error(req_id, INVALID_PARAMS, "Missing session_id")
+        try:
+            await self._ensure_registry()
+            ended = self._registry.end_session(session_id) if self._registry else False
+            return _make_response(req_id, {"ended": ended, "session_id": session_id})
+        except Exception as exc:
+            logger.exception("tts_end_session failed")
+            return _make_error(req_id, RUNTIME_ERROR, str(exc))
+
+    async def _tts_cancel(self, params, req_id):
+        """Cancel an in-flight generation request (or a session's request).
+
+        正确性由调用方（Swift）的 generation token 保证；这里只负责让
+        后端尽早释放云端连接/生成任务。
+        """
+        request_id = params.get("request_id", "")
+        session_id = params.get("session_id", "")
+        engine = None
+        if request_id:
+            engine = self._active_requests.get(request_id)
+        if engine is None and session_id and self._registry:
+            session = self._registry.get_session(session_id)
+            if session:
+                entry = get_catalog_entry(session["engine_id"])
+                if entry and entry.local_internal_id is None:
+                    try:
+                        engine = self._registry.get_cloud_engine(session["engine_id"])
+                    except Exception:  # noqa: BLE001
+                        engine = None
+        if engine is None:
+            return _make_response(req_id, {"cancelled": False, "reason": "not_found"})
+        try:
+            await engine.cancel()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("tts_cancel failed: %s", exc)
+        return _make_response(req_id, {"cancelled": True})
+
     async def _tts_select_engine(self, params, req_id):
         """Select the active TTS engine by ID."""
         engine_id = params.get("engine_id", "")
@@ -428,7 +695,11 @@ class RPCHandler:
         try:
             progress_data = {}
             if PROGRESS_FILE.exists():
-                progress_data = json.loads(PROGRESS_FILE.read_text(encoding="utf-8"))
+                try:
+                    progress_data = json.loads(PROGRESS_FILE.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+                    # 进度文件损坏：视为无进度（save 时会重建）
+                    progress_data = {}
             entry = progress_data.get(fingerprint)
             if entry is None:
                 return _make_response(req_id, {
@@ -685,6 +956,12 @@ class UnixSocketRPCServer:
                         return
                     except ValueError as exc:
                         response = _make_error(req_id, INVALID_PARAMS, str(exc))
+                    except SessionError as exc:
+                        logger.warning("tts_generate_stream session error: %s", exc)
+                        response = _make_error(
+                            req_id, RUNTIME_ERROR, str(exc),
+                            data={"error_code": exc.error_code},
+                        )
                     except RuntimeError as exc:
                         logger.warning("tts_generate_stream stopped: %s", exc)
                         response = _make_error(req_id, RUNTIME_ERROR, str(exc))

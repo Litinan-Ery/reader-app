@@ -16,6 +16,10 @@ class TTSConfig:
     speed: float = 1.0       # 0.5 - 2.0
     sample_rate: int = 24000  # Qwen3-TTS native rate
     engine: str = "mlx_qwen3_0.6b"  # mlx_qwen3_0.6b | mlx_qwen3_1.7b | fish_audio_s2
+    # P0-C: 云端引擎必填——VoiceProfile 中已授权的云端克隆音色 ID（PRD 硬约束）
+    provider_voice_id: str = ""
+    # P0-C: 请求级标识，供 tts_cancel 精确定位
+    request_id: str = ""
 
 
 @dataclass

@@ -36,6 +36,19 @@ private func isWebExtractionSmokeTestProcess() -> Bool {
     return String(cString: value) == "1"
 }
 
+private func isSeekSmokeTestProcess() -> Bool {
+    guard let value = getenv("READER_SEEK_SMOKE_TEST") else { return false }
+    return String(cString: value) == "1"
+}
+
+/// 云端音色生成状态机（TECHNICAL_ARCHITECTURE.md §11.3）
+enum CloudEnrollState: Equatable {
+    case idle
+    case enrolling
+    case done(String)      // voice_id（已写入 Keychain）
+    case failed(String)    // 用户可读原因
+}
+
 final class ReaderViewModel: ObservableObject {
     @Published var selectedDocument = "尚未选择内容"
     @Published var webURLText = ""
@@ -49,10 +62,23 @@ final class ReaderViewModel: ObservableObject {
     @Published var hasContent = false
     @Published var canNavigateSegments = false
     @Published var segmentPosition = ""
+    // P0-B 进度拖动：拖拽中只更新预览，不触发生成/写盘
+    @Published var previewProgress: Double? = nil
+    @Published var seekTargetText = ""
     @Published var voiceSampleSummary = "尚未选择声音样本"
     @Published var hasVoiceSample = false
+    // §11.3 云端音色生成（声音素材 → 阿里云百炼 Voice ID）
+    @Published var cloudEnrollState: CloudEnrollState = .idle
     @Published var speed = 1.0
     @Published var volume = 1.0
+
+    // P0-A: TTS 模型设置覆层（三选一 / 关闭即保存 / 引擎锁定）
+    @Published var showTTSSettings = false
+    let settings = TTSSettingsViewModel()
+
+    /// 当前播放会话锁定的引擎（PRD：会话内引擎固定，设置修改只影响下一会话）
+    private var activeEngineID: TTSEngineID = .localQwen3
+    private var activeSessionID: String?
 
     private let rpcClient = PythonRPCClient()
     private let playbackEngine = PlaybackEngine()
@@ -77,7 +103,13 @@ final class ReaderViewModel: ObservableObject {
     private var selectedVoiceSample: VoiceSample?
     private var truncatedSegmentCount = 0
     private var cancelled = false
+    /// P0-B：文档就绪后异步读取持久化进度（stateLock 保护；播放管线等待其结果）
+    private var restoreInFlight = false
+    private var restoredSegmentIndex: Int?
+    /// P0-B：拖动开始时记录的原状态（暂停中拖动保持暂停）
+    private var seekOriginPaused = false
     private let smokeTestEnabled = isSmokeTestProcess()
+    private let seekSmokeTestEnabled = isSeekSmokeTestProcess()
     private let webExtractionSmokeTestEnabled = isWebExtractionSmokeTestProcess()
 
     init() {
@@ -88,6 +120,7 @@ final class ReaderViewModel: ObservableObject {
         }
         playbackEngine.onPlaybackDrained = { [weak self] in
             guard let self, !self.isCancelled else { return }
+            self.endActiveSession()
             self.isRunning = false
             self.isPaused = false
             self.progress = 1.0
@@ -121,6 +154,33 @@ final class ReaderViewModel: ObservableObject {
         }
         if smokeTestEnabled {
             scheduleSmokeTest()
+        }
+        if getenv("READER_SETTINGS_SMOKE") != nil {
+            scheduleSettingsSmokeTest()
+        }
+    }
+
+    /// 设置覆层冒烟：打开 → 目录加载 → 云端引擎门控阻断 → 关闭即保存。
+    private func scheduleSettingsSmokeTest() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            self.settings.open()
+            self.showTTSSettings = true
+            smokeLog("[settings-smoke] opened engines=\(self.settings.engines.count)")
+            smokeLog("[settings-smoke] selected=\(self.settings.selectedEngineID.rawValue)")
+            // 切到阿里云（无凭证）→ 播放门控必须阻断且不回退本地
+            self.settings.select(.aliyun)
+            let gate = self.settings.playbackGate()
+            switch gate {
+            case .allowed(let id):
+                smokeLog("[settings-smoke] FAILED gate allowed \(id.rawValue) without credentials")
+            case .blocked(let reason):
+                smokeLog("[settings-smoke] gate blocked OK: \(reason.prefix(24))…")
+            }
+            smokeLog("[settings-smoke] gearWarning=\(self.settings.gearWarningVisible)")
+            self.settings.close()
+            smokeLog("[settings-smoke] closed dirty=\(self.settings.isDirty)")
+            NSApplication.shared.terminate(nil)
         }
     }
 
@@ -160,6 +220,58 @@ final class ReaderViewModel: ObservableObject {
         }
     }
 
+    /// §11.3 云端音色生成：素材 → 阿里云百炼 Voice ID，成功自动写入 Keychain。
+    /// 前置：已选素材 ∧ 选中阿里云引擎 ∧ API Key 已配置（UI 层同时禁用）。
+    func generateCloudVoice() {
+        guard !isRunning else { return }
+        guard cloudEnrollState != .enrolling else { return }
+        guard let voiceSample = selectedVoiceSample else {
+            cloudEnrollState = .failed("请先选择声音素材")
+            return
+        }
+        guard settings.selectedEngineID == .aliyun else {
+            cloudEnrollState = .failed("请先在设置中选中阿里云百炼引擎")
+            return
+        }
+        guard settings.hasCredentialsConfigured(.aliyun) else {
+            cloudEnrollState = .failed("请先在 TTS 设置中配置 DashScope API Key")
+            return
+        }
+        cloudEnrollState = .enrolling
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let outcome: (state: CloudEnrollState, statusText: String?)
+            do {
+                let result = try self.rpcClient.voiceEnroll(
+                    audioPath: voiceSample.path,
+                    preferredName: "readerapp"
+                )
+                if result.isSuccess {
+                    // 自动写入 VoiceProfile（Keychain）："缺云端音色"标记、
+                    // 播放门与下一次朗读的 provider_voice_id 自动联动。
+                    VoiceProfile.shared.setCloudVoiceID(
+                        provider: "aliyun", id: result.voiceID
+                    )
+                    outcome = (.done(result.voiceID), "云端音色已生成并保存")
+                } else {
+                    outcome = (.failed(result.message), nil)
+                }
+            } catch {
+                outcome = (.failed(error.localizedDescription), nil)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.cloudEnrollState = outcome.state
+                if case .done(let voiceID) = outcome.state {
+                    self.settings.noteCloudVoiceID(voiceID)
+                }
+                if let statusText = outcome.statusText {
+                    self.status = statusText
+                }
+            }
+        }
+    }
+
     func startOrResume() {
         if isPaused {
             playbackEngine.play()
@@ -176,8 +288,10 @@ final class ReaderViewModel: ObservableObject {
             status = "请先选择可用的声音样本"
             return
         }
+        guard let engineID = evaluateEngineGate() else { return }
+        activeEngineID = engineID
 
-        beginReading(snapshot: snapshot, startAt: 0, voiceSample: voiceSample)
+        beginReading(snapshot: snapshot, startAt: 0, voiceSample: voiceSample, engineID: engineID)
     }
 
     @MainActor func loadWebPage() {
@@ -203,6 +317,7 @@ final class ReaderViewModel: ObservableObject {
                 self.progress = 0
                 self.firstAudioMs = nil
                 self.generationSpeed = nil
+                self.restoreProgressIfAny(snapshot: snapshot)
                 if self.webExtractionSmokeTestEnabled {
                     let spokenCharacters = snapshot.blocks.reduce(0) {
                         $0 + $1.spokenText.count
@@ -229,21 +344,206 @@ final class ReaderViewModel: ObservableObject {
             let voiceSample = selectedVoiceSample,
             !isRunning
         else { return }
+        // PRD：错误态更换模型后重试 → 结束旧会话，用新引擎从当前完整句创建新会话
+        guard let engineID = evaluateEngineGate() else { return }
+        activeEngineID = engineID
         beginReading(
             snapshot: snapshot,
             startAt: currentSegmentIndex,
-            voiceSample: voiceSample
+            voiceSample: voiceSample,
+            engineID: engineID
         )
     }
 
     func previousSegment() {
         guard canNavigateSegments, currentSegmentIndex > 0 else { return }
-        restartFromPreparedSegment(currentSegmentIndex - 1)
+        let target = currentSegmentIndex - 1
+        restartFromPreparedSegment(
+            target,
+            initialProgress: Double(target) / Double(preparedSegments.count)
+        )
     }
 
     func nextSegment() {
         guard canNavigateSegments, currentSegmentIndex + 1 < preparedSegments.count else { return }
-        restartFromPreparedSegment(currentSegmentIndex + 1)
+        let target = currentSegmentIndex + 1
+        restartFromPreparedSegment(
+            target,
+            initialProgress: Double(target) / Double(preparedSegments.count)
+        )
+    }
+
+    // MARK: - P0-B 进度拖动
+
+    /// 内容索引可用（节列表已就绪）时进度条可拖
+    var canSeek: Bool {
+        hasContent && !preparedSegments.isEmpty && !isPreparingSource
+    }
+
+    /// 拖拽中：只更新百分比/节号预览（O(1)，不触发生成、不写盘）
+    func seekPreview(to fraction: Double) {
+        guard canSeek else { return }
+        let clamped = min(1.0, max(0.0, fraction))
+        previewProgress = clamped
+        let index = targetSegmentIndex(clamped)
+        seekTargetText = "第 \(index + 1) / \(preparedSegments.count) 节"
+    }
+
+    /// 松开：映射最近完整句（节边界）→ 取消旧任务与队列 → 从目标句重新生成。
+    /// 播放中续播；暂停中保持暂停；完成/错误态自动尝试续播；100% 进入完成态。
+    func commitSeek(to fraction: Double) {
+        guard canSeek else { return }
+        let clamped = min(1.0, max(0.0, fraction))
+        seekOriginPaused = isPaused
+        let index = targetSegmentIndex(clamped)
+        previewProgress = nil
+        seekTargetText = ""
+        if clamped >= 0.995 {
+            seekToEnd()
+            return
+        }
+        persistSeekPosition(index)
+        if smokeTestEnabled || seekSmokeTestEnabled {
+            smokeLog("[seek] commit fraction=\(String(format: "%.3f", clamped)) "
+                + "index=\(index)/\(preparedSegments.count) "
+                + "originPaused=\(seekOriginPaused)")
+        }
+        // 定位后立即显示目标节位置（否则 progress 归 0 直到新节生成，
+        // 用户会看到拖动标志回零“无效”）
+        let targetProgress = Double(index) / Double(preparedSegments.count)
+        restartFromPreparedSegment(index, keepPaused: seekOriginPaused, initialProgress: targetProgress)
+    }
+
+    /// 方向键微调：上一句 / 下一句（暂停中保持暂停，语义与拖动一致）
+    func seekByStep(_ delta: Int) {
+        guard canSeek else { return }
+        let target = min(preparedSegments.count - 1, max(0, currentSegmentIndex + delta))
+        guard target != currentSegmentIndex else { return }
+        if delta < 0 { seekOriginPaused = isPaused }
+        persistSeekPosition(target)
+        let targetProgress = Double(target) / Double(preparedSegments.count)
+        restartFromPreparedSegment(
+            target,
+            keepPaused: isPaused,
+            initialProgress: targetProgress
+        )
+    }
+
+    private func targetSegmentIndex(_ fraction: Double) -> Int {
+        let count = preparedSegments.count
+        guard count > 0 else { return 0 }
+        return min(count - 1, max(0, Int(fraction * Double(count))))
+    }
+
+    /// 拖到 100%：进入完成态（PRD：completed 状态）
+    private func seekToEnd() {
+        cancelActiveRun()
+        playbackEngine.stop()
+        progress = 1.0
+        isRunning = false
+        isPaused = false
+        sessionDuration = Date().timeIntervalSince(sessionStartDate ?? Date())
+        sessionStartDate = nil
+        currentSegmentIndex = preparedSegments.count - 1
+        segmentPosition = "第 \(preparedSegments.count) / \(preparedSegments.count) 节"
+        status = "朗读完成"
+    }
+
+    /// 拖动/方向键后立即持久化目标句位置（来源标识 + 内容指纹）
+    private func persistSeekPosition(_ index: Int) {
+        guard let snapshot = contentSnapshot,
+              let fingerprint = snapshot.contentFingerprint,
+              !fingerprint.isEmpty else { return }
+        if smokeTestEnabled || seekSmokeTestEnabled {
+            smokeLog("[seek] persist fingerprint=\(fingerprint.prefix(16)) index=\(index)")
+        }
+        let title = snapshot.title ?? ""
+        let sourceURL = snapshot.sourceUrl ?? ""
+        let language = snapshot.language
+        generationQueue.async { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try self.rpcClient.saveProgress(
+                    fingerprint: fingerprint,
+                    segmentIndex: index,
+                    title: title,
+                    sourceURL: sourceURL,
+                    language: language
+                )
+                if self.smokeTestEnabled || self.seekSmokeTestEnabled {
+                    smokeLog("[seek] persisted index=\(index)")
+                }
+            } catch {
+                // 持久化失败不阻断朗读（PRD：进度写入尽力而为）
+                if self.smokeTestEnabled || self.seekSmokeTestEnabled {
+                    smokeLog("[seek] persist failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// 文档就绪后异步读取持久化进度；播放管线在计算起点前等待其结果
+    /// （本地 RPC 通常 <50ms，等待上限 1.5s，不阻塞正常从头播放）。
+    func restoreProgressIfAny(snapshot: ContentSnapshot) {
+        guard let fingerprint = snapshot.contentFingerprint,
+              !fingerprint.isEmpty else { return }
+        stateLock.lock()
+        restoreInFlight = true
+        restoredSegmentIndex = nil
+        stateLock.unlock()
+        if smokeTestEnabled || seekSmokeTestEnabled {
+            smokeLog("[restore] fingerprint=\(fingerprint.prefix(16))")
+        }
+        generationQueue.async { [weak self] in
+            guard let self else { return }
+            var index: Int? = nil
+            do {
+                // 后端进程由 launchBackend 异步启动，先等就绪再读进度
+                try self.waitForBackend()
+                let (found, stored) = try self.rpcClient.getProgress(fingerprint: fingerprint)
+                index = found ? stored : nil
+            } catch {
+                index = nil   // 读取失败不阻断（无进度视为从头开始）
+                if self.smokeTestEnabled || self.seekSmokeTestEnabled {
+                    smokeLog("[restore] getProgress error: \(error.localizedDescription)")
+                }
+            }
+            self.stateLock.lock()
+            self.restoredSegmentIndex = index
+            self.restoreInFlight = false
+            self.stateLock.unlock()
+            if self.smokeTestEnabled || self.seekSmokeTestEnabled {
+                smokeLog("[restore] backend read index=\(String(describing: index))")
+            }
+            if let index, index > 0 {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isRunning else { return }
+                    self.status = "上次读到第 \(index + 1) 节，点击播放续读"
+                }
+            }
+        }
+    }
+
+    /// 等待恢复结果并返回播放起点（P0-B：播放前最多等 1.5s）。
+    /// 恢复值只消费一次：消费后清空，后续 seek/切节用显式 startAt。
+    private func resolvePlaybackStart(defaultIndex: Int) -> Int {
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            stateLock.lock()
+            let inFlight = restoreInFlight
+            let restored = restoredSegmentIndex
+            if !inFlight {
+                restoredSegmentIndex = nil
+            }
+            stateLock.unlock()
+            if !inFlight { return restored ?? defaultIndex }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        stateLock.lock()
+        let restored = restoredSegmentIndex
+        restoredSegmentIndex = nil
+        stateLock.unlock()
+        return restored ?? defaultIndex
     }
 
     /// PRD“关闭”按钮：结束当前朗读会话并恢复初始状态——文档重新可更改、
@@ -255,6 +555,12 @@ final class ReaderViewModel: ObservableObject {
 
         currentSegmentIndex = 0
         progress = 0
+        previewProgress = nil
+        seekTargetText = ""
+        stateLock.lock()
+        restoreInFlight = false
+        restoredSegmentIndex = nil
+        stateLock.unlock()
         firstAudioMs = nil
         generationSpeed = nil
         truncatedSegmentCount = 0
@@ -280,43 +586,82 @@ final class ReaderViewModel: ObservableObject {
         }
     }
 
+    /// P0-A 引擎门控：不可用引擎阻断播放并引导回设置（PRD，不静默回退）。
+    /// 返回锁定引擎；nil 表示已阻断。
+    private func evaluateEngineGate() -> TTSEngineID? {
+        switch settings.playbackGate() {
+        case .allowed(let engineID):
+            if smokeTestEnabled {
+                smokeLog("[smoke] engine lock: \(engineID.rawValue)")
+            }
+            return engineID
+        case .blocked(let reason):
+            status = reason + "（已为你打开 TTS 模型设置）"
+            showTTSSettings = true
+            return nil
+        }
+    }
+
     private func beginReading(
         snapshot: ContentSnapshot,
         startAt: Int,
-        voiceSample: VoiceSample
+        voiceSample: VoiceSample,
+        engineID: TTSEngineID,
+        keepPaused: Bool = false,
+        initialProgress: Double = 0
     ) {
         let runID = activateRun()
 
         isRunning = true
-        isPaused = false
-        progress = 0
+        isPaused = keepPaused
+        progress = initialProgress
         firstAudioMs = nil
         generationSpeed = nil
         truncatedSegmentCount = 0
         sessionStartDate = Date()
         sessionDuration = nil
-        status = "正在加载克隆语音模型…"
+        status = keepPaused
+            ? "已暂停 · 已定位到第 \(startAt + 1) 节"
+            : "正在加载克隆语音模型…"
         playbackEngine.reset()
         playbackEngine.setSpeed(Float(speed))
         playbackEngine.setVolume(Float(volume))
+        if keepPaused {
+            // 暂停中拖动：新音频入队但不播放，下次播放从新位置开始
+            playbackEngine.pause()
+        }
 
         let requestedSpeed = speed
+        let lockedEngineID = engineID
         generationQueue.async { [weak self] in
             self?.runReadingPipeline(
                 snapshot: snapshot,
                 startAt: startAt,
                 speed: requestedSpeed,
                 voiceReferencePath: voiceSample.path,
-                runID: runID
+                runID: runID,
+                engineID: lockedEngineID
             )
         }
     }
 
-    private func restartFromPreparedSegment(_ index: Int) {
+    private func restartFromPreparedSegment(
+        _ index: Int,
+        keepPaused: Bool = false,
+        initialProgress: Double = 0
+    ) {
         guard let snapshot = contentSnapshot, let voiceSample = selectedVoiceSample else { return }
         cancelActiveRun()
         playbackEngine.stop()
-        beginReading(snapshot: snapshot, startAt: index, voiceSample: voiceSample)
+        // 上一节/下一节/拖动属于同一播放会话：保持会话锁定的引擎不变
+        beginReading(
+            snapshot: snapshot,
+            startAt: index,
+            voiceSample: voiceSample,
+            engineID: activeEngineID,
+            keepPaused: keepPaused,
+            initialProgress: initialProgress
+        )
     }
 
     func pause() {
@@ -343,6 +688,17 @@ final class ReaderViewModel: ObservableObject {
         let elapsed = Date().timeIntervalSince(start)
         let remaining = elapsed * (1 - progress) / progress
         return Self.formatDuration(remaining)
+    }
+
+    /// 拖动预览 ETA：根据当前会话已用时间和已完成比例估算目标位置后的剩余时间。
+    var seekPreviewRemainingTimeText: String? {
+        guard let previewProgress,
+              isRunning,
+              progress > 0.02,
+              let start = sessionStartDate else { return nil }
+        let elapsed = Date().timeIntervalSince(start)
+        let estimatedTotal = elapsed / progress
+        return Self.formatDuration(estimatedTotal * (1 - previewProgress))
     }
 
     var completedDurationText: String? {
@@ -411,6 +767,7 @@ final class ReaderViewModel: ObservableObject {
                 selectedVoiceSample = nil
                 hasVoiceSample = false
                 voiceSampleSummary = "上次选择的声音样本已不可用，请重新选择"
+                settings.referenceVoiceName = ""
                 return
             }
         }
@@ -424,6 +781,7 @@ final class ReaderViewModel: ObservableObject {
             selectedVoiceSample = nil
             hasVoiceSample = false
             voiceSampleSummary = "没有可用声音样本，请重新选择"
+            settings.referenceVoiceName = ""
         }
     }
 
@@ -431,6 +789,7 @@ final class ReaderViewModel: ObservableObject {
         selectedVoiceSample = sample
         hasVoiceSample = true
         voiceSampleSummary = sample.displaySummary
+        settings.referenceVoiceName = sample.fileName
         if persist {
             UserDefaults.standard.set(sample.path, forKey: voiceSampleDefaultsKey)
         }
@@ -571,6 +930,7 @@ final class ReaderViewModel: ObservableObject {
                     self.progress = 0
                     self.firstAudioMs = nil
                     self.generationSpeed = nil
+                    self.restoreProgressIfAny(snapshot: snapshot)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -586,10 +946,34 @@ final class ReaderViewModel: ObservableObject {
         startAt: Int,
         speed: Double,
         voiceReferencePath: String,
-        runID: UUID
+        runID: UUID,
+        engineID: TTSEngineID
     ) {
         do {
             try waitForBackend(runID: runID)
+            guard isRunActive(runID) else { return }
+
+            // P0-A 会话引擎锁定：播放开始锁定引擎，会话内不得切换。
+            // P0-C 云端引擎：携带 VoiceProfile 中已授权的克隆音色 ID。
+            if engineID != .localQwen3 {
+                let credentials = settings.effectiveCredentials(for: engineID)
+                _ = try rpcClient.ttsSetCredentials(
+                    engineID: engineID.rawValue,
+                    apiKey: engineID == .aliyun ? credentials["api_key"] : nil,
+                    appID: engineID == .volcengine ? credentials["app_id"] : nil,
+                    accessToken: engineID == .volcengine ? credentials["access_token"] : nil
+                )
+            }
+            let voiceID = settings.providerVoiceID(for: engineID) ?? ""
+            _ = try rpcClient.ttsBeginSession(
+                sessionID: runID.uuidString,
+                engineID: engineID.rawValue,
+                providerVoiceID: voiceID
+            )
+            activeSessionID = runID.uuidString
+            if smokeTestEnabled {
+                smokeLog("[smoke] tts session begun: \(engineID.rawValue)")
+            }
             guard isRunActive(runID) else { return }
 
             var segments: [String] = []
@@ -627,7 +1011,15 @@ final class ReaderViewModel: ObservableObject {
                 }
             }
             guard !segments.isEmpty else { throw ReaderError.emptyDocument }
-            let firstIndex = min(max(0, startAt), segments.count - 1)
+            // P0-B 恢复进度：等待持久化读取结果，否则用默认起点
+            let resolvedStart = resolvePlaybackStart(defaultIndex: startAt)
+            if smokeTestEnabled || seekSmokeTestEnabled {
+                smokeLog("[restore] resolved start=\(resolvedStart) (default=\(startAt))")
+            }
+            let firstIndex = min(
+                max(0, resolvedStart),
+                segments.count - 1
+            )
 
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunActive(runID) else { return }
@@ -636,6 +1028,13 @@ final class ReaderViewModel: ObservableObject {
                 self.currentSegmentIndex = firstIndex
                 self.canNavigateSegments = segments.count > 1
                 self.segmentPosition = "第 \(firstIndex + 1) / \(segments.count) 节"
+                // 恢复持久化位置时也立即显示目标节百分比，避免从第 N 节
+                // 续读却短暂显示 0% 的误导状态。显式 seek 已在
+                // beginReading(initialProgress:) 设置相同或更高的进度。
+                self.progress = max(
+                    self.progress,
+                    Double(firstIndex) / Double(segments.count)
+                )
             }
 
             let ttsResponse = try rpcClient.ttsStatus()
@@ -648,7 +1047,9 @@ final class ReaderViewModel: ObservableObject {
 
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunActive(runID) else { return }
-                self.status = "正在生成首段克隆语音…"
+                if !self.isPaused {
+                    self.status = "正在生成首段克隆语音…"
+                }
             }
 
             let generationStarted = Date()
@@ -668,7 +1069,9 @@ final class ReaderViewModel: ObservableObject {
                     text: segment,
                     segmentIndex: index,
                     voiceReferencePath: voiceReferencePath,
-                    speed: speed
+                    speed: speed,
+                    sessionID: runID.uuidString,
+                    requestID: "seg-\(index)-\(runID.uuidString.prefix(8))"
                 ) { [weak self] pcmData, sampleRate, durationMs, firstChunkMs in
                     guard let self, self.isRunActive(runID) else { return }
                     do {
@@ -759,6 +1162,42 @@ final class ReaderViewModel: ObservableObject {
             self.startOrResume()
             let elapsedMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
             smokeLog("[smoke] resumed in \(Int(elapsedMs)) ms")
+        }
+        // P0-B seek 冒烟：播放中拖到 50% → 验证节切换与持久化；
+        // 暂停态拖到 70% → 验证保持暂停；拖到 100% → 验证完成态。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            guard let self, self.seekSmokeTestEnabled, self.canSeek else { return }
+            let before = self.currentSegmentIndex
+            self.seekPreview(to: 0.5)
+            guard self.previewProgress != nil else {
+                smokeLog("[seek-smoke] preview FAILED")
+                self.quit()
+                return
+            }
+            let previewIndex = self.targetSegmentIndex(0.5)
+            smokeLog("[seek-smoke] preview ok index=\(previewIndex + 1)/\(self.preparedSegments.count)")
+            self.commitSeek(to: 0.5)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                let moved = self.currentSegmentIndex > before || self.currentSegmentIndex >= previewIndex - 1
+                smokeLog("[seek-smoke] playing-seek moved=\(moved) "
+                    + "index=\(self.currentSegmentIndex) persisted=\(self.previewProgress == nil)")
+                // 暂停态 seek：保持暂停，音频在后台生成
+                self.pause()
+                self.commitSeek(to: 0.7)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self else { return }
+                    smokeLog("[seek-smoke] paused-seek keepPaused=\(self.isPaused) "
+                        + "running=\(self.isRunning) index=\(self.currentSegmentIndex)")
+                    // 100% 完成态
+                    self.commitSeek(to: 1.0)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        guard let self else { return }
+                        smokeLog("[seek-smoke] end-state completed=\(!self.isRunning && self.progress >= 1.0)")
+                        self.quit()
+                    }
+                }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             guard let self, self.smokeTestEnabled else { return }
@@ -951,6 +1390,7 @@ final class ReaderViewModel: ObservableObject {
         firstAudioMs = nil
         generationSpeed = nil
         isPreparingSource = false
+        restoreProgressIfAny(snapshot: snapshot)
         if smokeTestEnabled {
             smokeLog("[smoke] incoming snapshot: \(label) blocks=\(snapshot.blocks.count)")
         }
@@ -958,8 +1398,11 @@ final class ReaderViewModel: ObservableObject {
             status = "已从 Chrome 接收内容，请先选择声音样本"
             return
         }
+        // P0-A 引擎门控（Chrome 快照同样走会话锁定）
+        guard let engineID = evaluateEngineGate() else { return }
+        activeEngineID = engineID
         status = "已从 Chrome 接收内容，开始朗读"
-        beginReading(snapshot: snapshot, startAt: 0, voiceSample: voiceSample)
+        beginReading(snapshot: snapshot, startAt: 0, voiceSample: voiceSample, engineID: engineID)
     }
 
     private func waitForBackend(runID: UUID? = nil) throws {
@@ -981,6 +1424,7 @@ final class ReaderViewModel: ObservableObject {
 
     private func fail(_ error: Error, runID: UUID) {
         guard isRunActive(runID) else { return }
+        endActiveSession()
         playbackEngine.stop()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isRunActive(runID) else { return }
@@ -1014,7 +1458,22 @@ final class ReaderViewModel: ObservableObject {
         cancelled = true
         activeRunID = nil
         stateLock.unlock()
+        endActiveSession()
         rpcClient.cancelActiveRequest()
+    }
+
+    /// 结束当前播放会话的引擎锁定（幂等）。
+    private func endActiveSession() {
+        guard let sessionID = activeSessionID else { return }
+        activeSessionID = nil
+        do {
+            _ = try rpcClient.ttsEndSession(sessionID: sessionID)
+        } catch {
+            // 后端可能已退出（退出路径），忽略
+        }
+        if smokeTestEnabled {
+            smokeLog("[smoke] tts session ended: \(sessionID)")
+        }
     }
 
     private func isRunActive(_ runID: UUID) -> Bool {
@@ -1024,8 +1483,28 @@ final class ReaderViewModel: ObservableObject {
     }
 }
 
+private struct DashedSeparator: View {
+    var body: some View {
+        GeometryReader { geometry in
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 0.5))
+                path.addLine(to: CGPoint(x: geometry.size.width, y: 0.5))
+            }
+            .stroke(
+                ReaderTheme.muted.opacity(0.28),
+                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+            )
+        }
+        .frame(height: 1)
+        .allowsHitTesting(false)
+    }
+}
+
 struct ReaderView: View {
     @ObservedObject var model: ReaderViewModel
+    @State private var gearHovered = false
+    @State private var urlGroupHovered = false
+    @FocusState private var gearFocused: Bool
 
     private var isEmptyState: Bool { !model.hasContent && !model.isPreparingSource }
     private var isCompleted: Bool {
@@ -1038,6 +1517,10 @@ struct ReaderView: View {
     private var progressText: String { String(format: "%.0f%%", model.progress * 100) }
 
     private var progressLabel: String {
+        // P0-B 拖拽中：显示定位预览（不触发生成/写盘）
+        if let preview = model.previewProgress {
+            return String(format: "%.0f%% · 定位预览", preview * 100)
+        }
         if isCompleted {
             if let duration = model.completedDurationText {
                 return "100% · 用时 \(duration)"
@@ -1048,6 +1531,15 @@ struct ReaderView: View {
             return "\(progressText) · 剩余 \(remaining)"
         }
         return progressText
+    }
+
+    private var seekPreviewBubbleText: String? {
+        guard let preview = model.previewProgress else { return nil }
+        var value = String(format: "%.0f%% · %@", preview * 100, model.seekTargetText)
+        if let remaining = model.seekPreviewRemainingTimeText {
+            value += " · 预计 \(remaining)"
+        }
+        return value
     }
 
     private var segmentLabel: String {
@@ -1093,9 +1585,18 @@ struct ReaderView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 9)
             }
+            .allowsHitTesting(!model.showTTSSettings)
+            .accessibilityHidden(model.showTTSSettings)
 
             if isErrorState {
                 errorToast
+            }
+
+            if model.showTTSSettings {
+                TTSSettingsView(model: model.settings) {
+                    model.showTTSSettings = false
+                }
+                .zIndex(10)
             }
         }
         .frame(width: 648, height: 351)
@@ -1126,6 +1627,7 @@ struct ReaderView: View {
                 .padding(.leading, 8)
             Spacer()
             HStack(spacing: 6) {
+                settingsGearButton
                 StatusDot()
                 Text("本地服务在线")
                     .font(.system(size: 9))
@@ -1135,6 +1637,51 @@ struct ReaderView: View {
         .frame(height: 26)
         .padding(.horizontal, 12)
         .background(ReaderTheme.orange.opacity(0.03))
+    }
+
+    // MARK: - TTS 模型设置入口（PRD：顶栏右侧、“本地服务在线”之前）
+
+    private var settingsGearButton: some View {
+        Button {
+            model.settings.open()
+            model.showTTSSettings = true
+        } label: {
+            ZStack {
+                ZStack(alignment: .topTrailing) {
+                    ReaderIconView(kind: .gear, size: 12)
+                        .foregroundStyle(
+                            model.settings.gearWarningVisible
+                                ? ReaderTheme.pinkSoft
+                                : ((gearHovered || gearFocused) ? ReaderTheme.pinkSoft : ReaderTheme.muted)
+                        )
+                        .frame(width: 22, height: 22)
+                        .shadow(
+                            color: (gearHovered || gearFocused)
+                                ? ReaderTheme.cyan.opacity(0.65)
+                                : .clear,
+                            radius: 3
+                        )
+                    // 警示点：已选云端模型缺凭证 / 缺克隆音色 / 验证失败
+                    if model.settings.gearWarningVisible {
+                        Circle()
+                            .fill(ReaderTheme.pink)
+                            .frame(width: 5, height: 5)
+                            .shadow(color: ReaderTheme.pink.opacity(0.9), radius: 2.5)
+                            .offset(x: 2.5, y: -2.5)
+                    }
+                }
+                .frame(width: 22, height: 22)
+            }
+            // 保持 12px 齿轮的无框视觉，只扩大透明命中区。
+            .frame(width: 28, height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(GearPressStyle())
+        .focusable()
+        .focused($gearFocused)
+        .onHover { gearHovered = $0 }
+        .help("TTS 模型设置")
+        .accessibilityLabel("TTS 模型设置")
     }
 
     // MARK: - Source group
@@ -1203,11 +1750,25 @@ struct ReaderView: View {
                     .frame(height: 30)
                     .background(
                         LinearGradient(
-                            colors: [ReaderTheme.pink.opacity(0.13), ReaderTheme.orange.opacity(0.09)],
+                            colors: [
+                                ReaderTheme.pink.opacity(urlGroupHovered ? 0.30 : 0.13),
+                                ReaderTheme.orange.opacity(urlGroupHovered ? 0.22 : 0.09),
+                            ],
                             startPoint: .top, endPoint: .bottom
                         )
                     )
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(ReaderTheme.orange.opacity(0.35), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(ReaderTheme.orange.opacity(urlGroupHovered ? 1 : 0.35), lineWidth: 1)
+                    )
+                    .shadow(
+                        color: ReaderTheme.pink.opacity(urlGroupHovered ? 0.28 : 0),
+                        radius: urlGroupHovered ? 10 : 0
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .onHover { urlGroupHovered = $0 }
+                    .animation(.easeOut(duration: 0.15), value: urlGroupHovered)
 
                     ThemeButton(
                         kind: .sunset,
@@ -1218,8 +1779,11 @@ struct ReaderView: View {
                     ) { model.selectDocument() }
                 }
 
-                // 状态反馈：加载中 / 成功 / 失败 / 空闲提示始终可见
-                Text(model.status)
+                // 状态反馈：加载中 / 成功 / 失败 / 空闲提示始终可见；
+                // P0-B 拖拽中显示“定位到 · 第 X / N 节”
+                Text(model.previewProgress != nil
+                    ? "定位到 · " + model.seekTargetText
+                    : model.status)
                     .font(.system(size: 9))
                     .foregroundStyle(isErrorState ? ReaderTheme.pink : ReaderTheme.muted)
                     .lineLimit(1)
@@ -1245,7 +1809,16 @@ struct ReaderView: View {
                     .foregroundStyle(ReaderTheme.dim)
                     .monospacedDigit()
             }
-            SunsetProgressBar(progress: model.progress, dimmed: isErrorState)
+            SunsetSeekBar(
+                progress: model.progress,
+                preview: model.previewProgress,
+                previewLabel: seekPreviewBubbleText,
+                canSeek: model.canSeek,
+                dimmed: isErrorState,
+                onPreview: { model.seekPreview(to: $0) },
+                onCommit: { model.commitSeek(to: $0) },
+                onStep: { model.seekByStep($0) }
+            )
         }
     }
 
@@ -1256,6 +1829,7 @@ struct ReaderView: View {
             // PRD 固定顺序：上一节 → 播放/暂停 → 关闭 → 下一节
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronLeft) { model.previousSegment() }
                 .help("上一节")
+                .accessibilityLabel("上一节")
                 .disabled(!model.canNavigateSegments)
 
             if isErrorState {
@@ -1269,6 +1843,7 @@ struct ReaderView: View {
                     iconSize: 12
                 ) { model.retry() }
                     .help("重试")
+                    .accessibilityLabel("重试")
             } else if model.isRunning && !model.isPaused {
                 ThemeButton(
                     kind: .neon,
@@ -1280,6 +1855,7 @@ struct ReaderView: View {
                     iconSize: 12
                 ) { model.pause() }
                     .help("暂停")
+                    .accessibilityLabel("暂停")
             } else {
                 ThemeButton(
                     kind: .neon,
@@ -1292,14 +1868,17 @@ struct ReaderView: View {
                     isDisabled: playDisabled
                 ) { model.startOrResume() }
                 .help(isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"))
+                .accessibilityLabel(isCompleted ? "重新播放" : (model.isPaused ? "继续" : "开始"))
             }
 
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .close) { model.closeSession() }
                 .help("关闭")
+                .accessibilityLabel("关闭当前朗读")
                 .disabled(!model.hasContent && !model.isRunning && !model.isPreparingSource)
 
             ThemeButton(kind: .icon, title: nil, systemImage: nil, customIcon: .chevronRight) { model.nextSegment() }
                 .help("下一节")
+                .accessibilityLabel("下一节")
                 .disabled(!model.canNavigateSegments)
 
             Rectangle()
@@ -1321,6 +1900,61 @@ struct ReaderView: View {
     }
 
     // MARK: - Bottom cards
+
+    // MARK: - 云端音色生成（§11.3；入口始终显示，执行时校验阿里云配置）
+
+    private var cloudEnrollRow: some View {
+        let state = model.cloudEnrollState
+        let isBusy = state == .enrolling
+        let disabled = model.isRunning || !model.hasVoiceSample || isBusy
+        return HStack(spacing: 6) {
+            Text(cloudEnrollLabel(state))
+                .font(.system(size: 8))
+                .foregroundStyle(cloudEnrollColor(state))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 2)
+            ThemeButton(
+                kind: .glass,
+                title: isBusy ? "生成中…" : "生成云端音色",
+                height: 20,
+                fontSize: 8,
+                contentPadding: 7,
+                isDisabled: disabled
+            ) {
+                model.generateCloudVoice()
+            }
+            .help("把当前声音素材转为阿里云百炼云端克隆音色（需已选素材、选中阿里云引擎并配置 API Key）")
+        }
+        .padding(.top, 4)
+        .overlay(alignment: .top) {
+            DashedSeparator()
+        }
+    }
+
+    private func cloudEnrollLabel(_ state: CloudEnrollState) -> String {
+        switch state {
+        case .idle:
+            return model.settings.aliyunCloudVoiceConfigured
+                ? "云端音色已配置"
+                : "云端音色未生成"
+        case .enrolling:
+            return "正在生成云端音色…"
+        case .done(let voiceID):
+            return "云端音色已生成 · \(KeychainCredentialStore.masked(voiceID))"
+        case .failed(let message):
+            return "生成失败：\(message)"
+        }
+    }
+
+    private func cloudEnrollColor(_ state: CloudEnrollState) -> Color {
+        switch state {
+        case .idle: return ReaderTheme.muted
+        case .enrolling: return ReaderTheme.cyan
+        case .done: return ReaderTheme.green
+        case .failed: return ReaderTheme.pink
+        }
+    }
 
     private var bottomGrid: some View {
         HStack(spacing: 7) {
@@ -1353,12 +1987,21 @@ struct ReaderView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
-                        ThemeButton(kind: .glass, title: "更换", isDisabled: model.isRunning) {
+                        ThemeButton(
+                            kind: .glass,
+                            title: "更换",
+                            height: 24,
+                            fontSize: 10,
+                            contentPadding: 8,
+                            isDisabled: model.isRunning
+                        ) {
                             model.selectVoiceSample()
                         }
                     }
+                    cloudEnrollRow
                 }
-                .padding(9)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             GlassPanel {
@@ -1451,9 +2094,16 @@ struct ReaderView: View {
     }
 }
 
+private struct GearPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: NSWindow?
     private var model: ReaderViewModel?
+    private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         start()
@@ -1464,6 +2114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if isSmokeTestProcess() { smokeLog("[smoke] application start") }
         let model = ReaderViewModel()
         self.model = model
+        installKeyMonitor()
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 648, height: 351),
             styleMask: [.borderless],
@@ -1490,7 +2141,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
         model?.shutdown()
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53,
+                  let model = self?.model,
+                  model.showTTSSettings else {
+                return event
+            }
+            model.settings.close()
+            model.showTTSSettings = false
+            return nil
+        }
     }
 }
 

@@ -7,16 +7,27 @@ struct TTSStreamSummary {
     let warning: String?
 }
 
+/// `voice_enroll` 结果（声音素材 → 云端克隆音色 ID，§11.3）
+struct VoiceEnrollResult {
+    let status: String
+    let voiceID: String
+    let targetModel: String
+    let message: String
+    let errorCode: String?
+
+    var isSuccess: Bool { status == "ok" && !voiceID.isEmpty }
+}
+
 enum RPCError: Error, LocalizedError {
     case socketError(String)
-    case serverError(code: Int, message: String)
+    case serverError(code: Int, message: String, errorCode: String? = nil)
     case protocolError(String)
 
     var errorDescription: String? {
         switch self {
         case .socketError(let message):
             return "连接错误：\(message)"
-        case .serverError(_, let message):
+        case .serverError(_, let message, _):
             return message
         case .protocolError(let message):
             return "协议错误：\(message)"
@@ -50,6 +61,44 @@ final class PythonRPCClient {
         try sendRequest(
             method: "parse_file",
             params: .dict(["file_path": .string(path)])
+        )
+    }
+
+    /// 读取持久化阅读进度（P0-B：来源标识 + 内容指纹）。
+    func getProgress(fingerprint: String) throws -> (found: Bool, segmentIndex: Int) {
+        let response = try sendRequest(
+            method: "get_progress",
+            params: .dict(["fingerprint": .string(fingerprint)])
+        )
+        guard let result = response.result?.dictValue else {
+            throw RPCError.protocolError("get_progress 缺少 result")
+        }
+        return (
+            found: result["found"]?.boolValue ?? false,
+            segmentIndex: result["segment_index"]?.intValue ?? 0
+        )
+    }
+
+    /// 保存播放位置（P0-B：松开进度条后立即原子持久化）。
+    func saveProgress(
+        fingerprint: String,
+        segmentIndex: Int,
+        title: String,
+        sourceURL: String,
+        language: String
+    ) throws -> RPCResponse {
+        try sendRequest(
+            method: "save_progress",
+            params: .dict([
+                "fingerprint": .string(fingerprint),
+                "segment_index": .int(segmentIndex),
+                "title": .string(title),
+                "source_url": .string(sourceURL),
+                "language": .string(language),
+                "elapsed_ms": .int(0),
+                "total_duration_estimate_ms": .int(0),
+                "updated_at": .string(Self.isoDateFormatter.string(from: Date())),
+            ])
         )
     }
 
@@ -104,19 +153,30 @@ final class PythonRPCClient {
         segmentIndex: Int,
         voiceReferencePath: String,
         speed: Double,
+        sessionID: String = "",
+        requestID: String = "",
         onChunk: (Data, Int, Int, Int?) -> Void
     ) throws -> TTSStreamSummary {
         let requestId = generateRequestId()
+        var params: [String: AnyCodable] = [
+            "text": .string(text),
+            "segment_index": .int(segmentIndex),
+            "voice_profile_id": .string(voiceReferencePath),
+            "speed": .double(speed),
+            "sample_rate": .int(24_000),
+        ]
+        if !sessionID.isEmpty {
+            // P0-A 会话引擎锁定：后端按 session 解析引擎
+            params["session_id"] = .string(sessionID)
+        }
+        if !requestID.isEmpty {
+            // P0-C 请求级标识：供 tts_cancel 定位
+            params["request_id"] = .string(requestID)
+        }
         let request = RPCRequest(
             id: requestId,
             method: "tts_generate_stream",
-            params: .dict([
-                "text": .string(text),
-                "segment_index": .int(segmentIndex),
-                "voice_profile_id": .string(voiceReferencePath),
-                "speed": .double(speed),
-                "sample_rate": .int(24_000),
-            ])
+            params: .dict(params)
         )
         let requestData = try JSONEncoder().encode(request)
 
@@ -153,9 +213,11 @@ final class PythonRPCClient {
                     throw RPCError.protocolError("响应 ID 不匹配")
                 }
                 if let error = object["error"] as? [String: Any] {
+                    let errorCode = (error["data"] as? [String: Any])?["error_code"] as? String
                     throw RPCError.serverError(
                         code: (error["code"] as? NSNumber)?.intValue ?? -32_000,
-                        message: error["message"] as? String ?? "TTS 生成失败"
+                        message: error["message"] as? String ?? "TTS 生成失败",
+                        errorCode: errorCode
                     )
                 }
                 let result = object["result"] as? [String: Any] ?? [:]
@@ -178,6 +240,119 @@ final class PythonRPCClient {
             params: .dict(["engine_id": .string(engine)])
         )
     }
+
+    // MARK: - P0-A: 三引擎目录 / 凭证注入 / 连接验证 / 会话锁定
+
+    /// 返回三引擎稳定目录（含本地引擎就绪状态）。
+    func ttsListEngines() throws -> [TTSEngineInfo] {
+        let response = try sendRequest(method: "tts_list_engines")
+        guard
+            let result = response.result?.dictValue,
+            let rawEngines = result["engines"]?.arrayValue
+        else {
+            throw RPCError.protocolError("tts_list_engines 缺少 engines")
+        }
+        do {
+            let data = try JSONEncoder().encode(rawEngines)
+            return try JSONDecoder().decode([TTSEngineInfo].self, from: data)
+        } catch {
+            throw RPCError.protocolError("引擎目录解码失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 注入进程内凭证（短生命周期认证上下文；后端绝不落盘、绝不记录完整凭证）。
+    func ttsSetCredentials(
+        engineID: String,
+        apiKey: String? = nil,
+        appID: String? = nil,
+        accessToken: String? = nil
+    ) throws -> RPCResponse {
+        var params: [String: AnyCodable] = ["engine_id": .string(engineID)]
+        if let apiKey { params["api_key"] = .string(apiKey) }
+        if let appID { params["app_id"] = .string(appID) }
+        if let accessToken { params["access_token"] = .string(accessToken) }
+        return try sendRequest(method: "tts_set_credentials", params: .dict(params))
+    }
+
+    /// 最小连接检查（只做鉴权；不发送正文、图片、文档或参考录音）。
+    func ttsValidateConfig(engineID: String) throws -> TTSValidationResult {
+        let response = try sendRequest(
+            method: "tts_validate_config",
+            params: .dict(["engine_id": .string(engineID)])
+        )
+        guard let result = response.result?.dictValue else {
+            throw RPCError.protocolError("tts_validate_config 缺少 result")
+        }
+        let rawStatus = result["status"]?.stringValue ?? "unavailable"
+        let status = TTSConnectionStatus(rawValue: rawStatus) ?? .unavailable
+        let rawDate = result["validated_at"]?.stringValue
+        return TTSValidationResult(
+            status: status,
+            message: result["message"]?.stringValue ?? "",
+            errorCode: result["error_code"]?.stringValue,
+            validatedAt: rawDate.flatMap(Self.isoDateFormatter.date)
+        )
+    }
+
+    /// 创建云端克隆音色：本地素材 → 阿里云百炼 Voice ID（§11.3）。
+    /// 成功后调用方把 voiceID 写入 VoiceProfile（Keychain）。
+    func voiceEnroll(audioPath: String, preferredName: String) throws -> VoiceEnrollResult {
+        let response = try sendRequest(
+            method: "voice_enroll",
+            params: .dict([
+                "audio_path": .string(audioPath),
+                "preferred_name": .string(preferredName),
+            ])
+        )
+        guard let result = response.result?.dictValue else {
+            throw RPCError.protocolError("voice_enroll 缺少 result")
+        }
+        return VoiceEnrollResult(
+            status: result["status"]?.stringValue ?? "error",
+            voiceID: result["voice_id"]?.stringValue ?? "",
+            targetModel: result["target_model"]?.stringValue ?? "",
+            message: result["message"]?.stringValue ?? "",
+            errorCode: result["error_code"]?.stringValue
+        )
+    }    /// 锁定 TTS 引擎到播放会话（PRD 硬约束：会话内引擎固定）。
+    /// P0-C：云端引擎必须携带 VoiceProfile 中已授权的克隆音色 ID。
+    func ttsBeginSession(
+        sessionID: String,
+        engineID: String,
+        providerVoiceID: String = ""
+    ) throws -> RPCResponse {
+        var params: [String: AnyCodable] = [
+            "session_id": .string(sessionID),
+            "engine_id": .string(engineID),
+        ]
+        if !providerVoiceID.isEmpty {
+            params["provider_voice_id"] = .string(providerVoiceID)
+        }
+        return try sendRequest(method: "tts_begin_session", params: .dict(params))
+    }
+
+    /// 释放播放会话的引擎锁定。
+    func ttsEndSession(sessionID: String) throws -> RPCResponse {
+        try sendRequest(
+            method: "tts_end_session",
+            params: .dict(["session_id": .string(sessionID)])
+        )
+    }
+
+    /// 取消进行中的云端生成请求（P0-C；正确性由调用方 generation token 保证）。
+    func ttsCancel(requestID: String, sessionID: String = "") throws -> RPCResponse {
+        var params: [String: AnyCodable] = ["request_id": .string(requestID)]
+        if !sessionID.isEmpty {
+            params["session_id"] = .string(sessionID)
+        }
+        return try sendRequest(method: "tts_cancel", params: .dict(params))
+    }
+
+    private static let isoDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     func visionStatus() throws -> RPCResponse {
         try sendRequest(method: "vision_status")
@@ -204,9 +379,13 @@ final class PythonRPCClient {
     }
 
     func cancelActiveRequest() {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let activeFD = fd
+        fd = -1   // 关键：标记 fd 失效，下次 sendRequest 自动重连
         if activeFD >= 0 {
             Darwin.shutdown(activeFD, SHUT_RDWR)
+            Darwin.close(activeFD)
         }
     }
 
