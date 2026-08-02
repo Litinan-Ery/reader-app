@@ -194,7 +194,7 @@
 
 ### 测试与质量
 
-- 当前自动化基线：113/113 Python 3.12 单测通过，`swift build` 通过（2026-08-02
+- 当前自动化基线：114/114 Python 3.12 单测通过，`swift build` 通过（2026-08-02
   下午最新复跑，早于本次纯文档 EPUB 规划）；覆盖 TTS 配置/云端适配、云端音色、
   seek、进度 RPC、文件白名单与 UI 视觉契约。本次 EPUB 规划尚无实现或测试。
 - 历史用例文档 `tests/TEST_CASES.md` + 可勾选清单
@@ -573,9 +573,10 @@ Chrome 扩展此后均已有实现/验证进展，当前状态见第 0 节：
 - 持久化接入主链路：save/get_progress RPC + 文档就绪异步恢复（≤1.5s 等待），
   断点续读；方向键微调。
 - 修复：① cancelActiveRequest 未置 fd=-1 → Broken pipe；② 指纹 JSONEncoder
-  哈希序跨进程随机 → `.sortedKeys`；③ restore 重复消费覆盖 seek 目标。
+  哈希序跨进程随机 → `.sortedKeys`；③ restore 重复消费覆盖 seek 目标；④ 取消路径
+  不再等待流式读取持有的 `ioLock`，先断开旧 socket 再清理会话。
 - 测试：`test_progress_rpc.py` 6 项；seek 冒烟三态（播放/暂停/100%）+ 恢复
-  链路通过；全量 110 项单测全绿；`swift build` 通过。
+  链路通过；全量 114 项单测全绿；`swift build` 通过。
 
 ### P0-B 进度条交互修复（v2.0.7，2026-08-02 已编码）
 

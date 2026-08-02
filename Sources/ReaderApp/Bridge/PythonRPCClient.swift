@@ -40,6 +40,9 @@ final class PythonRPCClient {
     private var fd: Int32 = -1
     private let idLock = NSLock()
     private let ioLock = NSLock()
+    /// `ioLock` serializes RPC traffic, but cancellation must be able to
+    /// interrupt a blocking read while that lock is held.
+    private let socketStateLock = NSLock()
     private var nextRequestId = 1
     private let maximumMessageBytes = 16 * 1024 * 1024
 
@@ -379,10 +382,10 @@ final class PythonRPCClient {
     }
 
     func cancelActiveRequest() {
-        ioLock.lock()
-        defer { ioLock.unlock() }
-        let activeFD = fd
-        fd = -1   // 关键：标记 fd 失效，下次 sendRequest 自动重连
+        // Do not acquire ioLock here: a streaming request holds it while
+        // blocked in readMessage(), and cancellation exists to interrupt
+        // exactly that read.
+        let activeFD = takeActiveSocket()
         if activeFD >= 0 {
             Darwin.shutdown(activeFD, SHUT_RDWR)
             Darwin.close(activeFD)
@@ -418,7 +421,7 @@ final class PythonRPCClient {
     }
 
     private func openSocketIfNeeded() throws {
-        guard fd == -1 else { return }
+        guard currentSocket() == -1 else { return }
         let newFD = socket(AF_UNIX, SOCK_STREAM, 0)
         guard newFD >= 0 else { throw RPCError.socketError("无法创建 Unix Socket") }
 
@@ -459,7 +462,14 @@ final class PythonRPCClient {
             close(newFD)
             throw RPCError.socketError(message)
         }
-        fd = newFD
+        socketStateLock.lock()
+        if fd == -1 {
+            fd = newFD
+            socketStateLock.unlock()
+        } else {
+            socketStateLock.unlock()
+            Darwin.close(newFD)
+        }
     }
 
     private func writePacket(_ payload: Data) throws {
@@ -467,8 +477,16 @@ final class PythonRPCClient {
         packet.append(payload)
         var offset = 0
         while offset < packet.count {
+            let activeFD = currentSocket()
+            guard activeFD >= 0 else {
+                throw RPCError.socketError("连接已关闭")
+            }
             let written = packet.withUnsafeBytes { bytes in
-                Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), packet.count - offset)
+                Darwin.write(
+                    activeFD,
+                    bytes.baseAddress!.advanced(by: offset),
+                    packet.count - offset
+                )
             }
             guard written > 0 else {
                 throw RPCError.socketError("写入失败：\(String(cString: strerror(errno)))")
@@ -481,8 +499,12 @@ final class PythonRPCClient {
         var data = Data(count: count)
         var offset = 0
         while offset < count {
+            let activeFD = currentSocket()
+            guard activeFD >= 0 else {
+                throw RPCError.socketError("连接已关闭")
+            }
             let received = data.withUnsafeMutableBytes { bytes in
-                Darwin.read(fd, bytes.baseAddress!.advanced(by: offset), count - offset)
+                Darwin.read(activeFD, bytes.baseAddress!.advanced(by: offset), count - offset)
             }
             guard received > 0 else {
                 throw RPCError.socketError("连接已关闭")
@@ -506,10 +528,24 @@ final class PythonRPCClient {
     }
 
     private func closeSocket() {
-        if fd >= 0 {
-            close(fd)
-            fd = -1
+        let activeFD = takeActiveSocket()
+        if activeFD >= 0 {
+            Darwin.close(activeFD)
         }
+    }
+
+    private func currentSocket() -> Int32 {
+        socketStateLock.lock()
+        defer { socketStateLock.unlock() }
+        return fd
+    }
+
+    private func takeActiveSocket() -> Int32 {
+        socketStateLock.lock()
+        defer { socketStateLock.unlock() }
+        let activeFD = fd
+        fd = -1
+        return activeFD
     }
 
     deinit {

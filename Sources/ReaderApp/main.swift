@@ -1458,8 +1458,11 @@ final class ReaderViewModel: ObservableObject {
         cancelled = true
         activeRunID = nil
         stateLock.unlock()
-        endActiveSession()
+        // Break a blocking stream read before sending the session cleanup RPC.
+        // Otherwise ttsEndSession waits on the stream's ioLock and seek/close
+        // can freeze until the current TTS request finishes naturally.
         rpcClient.cancelActiveRequest()
+        endActiveSession()
     }
 
     /// 结束当前播放会话的引擎锁定（幂等）。

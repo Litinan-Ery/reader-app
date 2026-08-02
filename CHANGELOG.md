@@ -13,12 +13,13 @@
     首句；拖动后立即持久化目标句位置。
   - 进度持久化接入主链路：`save_progress`/`get_progress` RPC；文档/网页/Chrome
     快照就绪后异步恢复（播放管线同步等待 ≤1.5s），断点续读。
-  - 修复三个真实 bug：① `cancelActiveRequest` shutdown 后未置 fd=-1 导致
+  - 修复四个真实 bug：① `cancelActiveRequest` shutdown 后未置 fd=-1 导致
     Broken pipe；② 指纹计算用 JSONEncoder 哈希序（跨进程随机）→ 强制
     `.sortedKeys` 保证跨运行稳定；③ restore 结果被重复消费覆盖 seek 目标
-    → 只消费一次。
+    → 只消费一次；④ 取消路径等待流式读取持有的 `ioLock`，导致 seek/关闭可能
+    卡住 → 使用独立 socket 状态锁，先中断旧连接再清理播放会话。
   - 测试：`tests/test_progress_rpc.py` 6 项（往返/覆盖/隔离/损坏恢复）；
-    全量 110 项单测全绿；seek 冒烟（播放/暂停/100% 三态 + 恢复链路）通过。
+    全量 114 项单测全绿；seek 冒烟（播放/暂停/100% 三态 + 恢复链路）通过。
 
 ## [0.1.0-alpha.16] - 2026-08-02
 

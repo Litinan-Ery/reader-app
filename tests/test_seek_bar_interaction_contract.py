@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 THEME_SOURCE = ROOT / "Sources" / "ReaderApp" / "Theme.swift"
+RPC_SOURCE = ROOT / "Sources" / "ReaderApp" / "Bridge" / "PythonRPCClient.swift"
+MAIN_SOURCE = ROOT / "Sources" / "ReaderApp" / "main.swift"
 
 
 class SeekBarInteractionContractTests(unittest.TestCase):
@@ -32,6 +34,23 @@ class SeekBarInteractionContractTests(unittest.TestCase):
         self.assertIn("onPreview(targetFraction(for: event))", source)
         self.assertIn("onCommit(finalFraction)", source)
         self.assertIn("dragging = false", self.seek_bar)
+
+    def test_cancel_interrupts_stream_before_session_cleanup(self):
+        rpc_source = RPC_SOURCE.read_text(encoding="utf-8")
+        cancel_start = rpc_source.index("func cancelActiveRequest()")
+        cancel_end = rpc_source.index("\n    private func sendRequest", cancel_start)
+        cancel_body = rpc_source[cancel_start:cancel_end]
+        self.assertNotIn("ioLock.lock()", cancel_body)
+        self.assertIn("takeActiveSocket()", cancel_body)
+
+        main_source = MAIN_SOURCE.read_text(encoding="utf-8")
+        run_start = main_source.index("private func cancelActiveRun()")
+        run_end = main_source.index("\n    /// 结束当前播放会话", run_start)
+        run_body = main_source[run_start:run_end]
+        self.assertLess(
+            run_body.index("rpcClient.cancelActiveRequest()"),
+            run_body.index("endActiveSession()"),
+        )
 
 
 if __name__ == "__main__":
