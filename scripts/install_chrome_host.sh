@@ -5,7 +5,7 @@
 #   ./scripts/install_chrome_host.sh <extension-id>
 #
 # The extension id is shown on chrome://extensions after loading the
-# unpacked extension from extension/ (e.g. "abcdefghijklmnop..."). 
+# unpacked extension from extension/ (e.g. "abcdefghijklmnop...").
 set -euo pipefail
 
 SCRIPT_DIR=${0:A:h}
