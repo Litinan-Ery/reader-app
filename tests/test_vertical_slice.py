@@ -5,7 +5,10 @@ from backend.parser.text_segmenter import segment_text
 from backend.parser.pdf_parser import parse_pdf_content
 from backend.server import INVALID_PARAMS, RPCHandler
 from backend.tts.engine_base import TTSChunk
-from backend.tts.mlx_qwen3_tts import MLXQwen3TTSEngine
+from backend.tts.mlx_qwen3_tts import (
+    MLXQwen3TTSEngine,
+    TTS_REPETITION_PENALTY,
+)
 
 
 VOICE_REFERENCE = "/Users/hna/content/voice/spk_1781260470.wav"
@@ -81,6 +84,9 @@ class TextAndVoiceContractTests(unittest.TestCase):
         self.assertGreaterEqual(short_cap, 100)
         self.assertLessEqual(short_cap, 150)
         self.assertEqual(long_cap, 500)
+
+    def test_voice_clone_uses_validated_repetition_penalty(self):
+        self.assertEqual(TTS_REPETITION_PENALTY, 1.8)
 
     def test_native_text_pdf_preserves_readable_blocks(self):
         import fitz

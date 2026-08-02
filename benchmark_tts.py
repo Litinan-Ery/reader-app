@@ -30,6 +30,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from backend.tts.mlx_qwen3_tts import TTS_REPETITION_PENALTY  # noqa: E402
+
 SAMPLE_RATE = 24000
 
 
@@ -117,7 +119,7 @@ def run_once(model, text, ref, speed, max_tokens):
         stream=True,
         streaming_interval=0.32,
         max_tokens=max_tokens,
-        repetition_penalty=1.15,
+        repetition_penalty=TTS_REPETITION_PENALTY,
     )
     t_start = time.perf_counter()
     first_ts = None
@@ -259,7 +261,7 @@ def main() -> None:
                 split_pattern="",
                 stream=False,
                 max_tokens=args.max_tokens or _max_tokens_for_text(text),
-                repetition_penalty=1.15,
+                repetition_penalty=TTS_REPETITION_PENALTY,
             )
             import mlx.core as mx
             chunks = [r.audio for r in gen]

@@ -13,6 +13,13 @@ from typing import AsyncIterator, Optional
 from .engine_base import TTSConfig, TTSChunk, TTSEngineStatus, TTSEngineBase
 from ..config import MLX_TTS_MODEL_PATH
 
+# Qwen3-TTS Base voice cloning internally raises lower values to 1.5. The
+# 1.5 setting still entered stochastic codec-token loops during long-form
+# playback, causing valid text to hit the safety cap and lose its tail. A 1.8
+# penalty completed the high-risk book-front-matter corpus without a cap while
+# preserving sampled (non-greedy) generation.
+TTS_REPETITION_PENALTY = 1.8
+
 # ---------------------------------------------------------------------------
 # Default HuggingFace model for mlx-audio Qwen3-TTS (0.6B, 24kHz)
 # ---------------------------------------------------------------------------
@@ -193,7 +200,7 @@ class MLXQwen3TTSEngine(TTSEngineBase):
                 stream=True,
                 streaming_interval=0.32,
                 max_tokens=max_tokens,
-                repetition_penalty=1.15,
+                repetition_penalty=TTS_REPETITION_PENALTY,
             )
 
             generated_tokens = 0
