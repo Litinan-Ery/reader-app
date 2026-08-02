@@ -1,9 +1,9 @@
 # Reader App 技术架构
 
-> 文档版本：v1.3.0
-> 更新时间：2026-08-02 16:00:37 CST（UTC+08:00）
+> 文档版本：v1.4.0
+> 更新时间：2026-08-02 17:34:04 CST（UTC+08:00）
 > PRD 基线：`PLAN.md` v1.1.0
-> 实现基线：Reader App `0.1.0-alpha.17` 工作树 / Git HEAD `0be422a`
+> 实现基线：Reader App `0.1.0-alpha.18` / Git `70bd7fd`
 > 文档状态：目标架构；使用状态标记区分现有实现与待开发能力
 
 ## 1. 文档范围
@@ -19,14 +19,16 @@
 - **[待实现]**：本次 PRD 新增或仍未开发的目标能力。
 - **[架构约束]**：实现时不可更改的产品或安全决策。
 
-本次文档交付（v1.3.0）新增标准流式 EPUB 2/3 的目标架构、容器安全边界、章节
-身份、断点续读、内嵌图片、测试门和工程量；**尚未修改 Swift/Python 实现**。
-当前后端扩展名白名单仍只接受 TXT/Markdown/PDF，任何 `.epub` 仍应明确拒绝。
-既有 TTS、进度拖动和 UI 的实际交付状态以 `HANDOFF.md` 第 0 节为准。
+v1.4.0 将活跃 Swift 主链路从单文件拆为 `DocumentSessionController`、
+`PlaybackCoordinator`、`SeekCoordinator`、`CloudVoiceCoordinator` 与 `ReaderView`，
+并保持 V9 UI、TTS、拖动和云端音色行为不变。v1.3.0 新增的 EPUB 2/3 内容架构
+仍是目标设计：当前后端扩展名白名单只接受 TXT/Markdown/PDF，任何 `.epub` 仍应
+明确拒绝。实际交付状态以 `HANDOFF.md` 第 0 节为准。
 
 关联交付物：
 
 - [最新 PRD](./PLAN.md)
+- [V9 主界面与云端音色终稿 v1.0.0](./READER_MAIN_V9_CLOUD_VOICE_UI_v1.0.0_20260802-124853.png)
 - [TTS 模型配置覆层 UI v1.2.0](./TTS_MODEL_SETTINGS_OVERLAY_v1.2.0_20260802-095728.png)
 - [朗读进度拖动 UI v1.0.0](./READING_PROGRESS_SEEK_UI_v1.0.0_20260802-095504.png)
 - [项目交接文档](./HANDOFF.md)
@@ -63,14 +65,14 @@
 | 火山引擎豆包语音 | **[已实现]** `volcengine_doubao_voice.py` V3 单向流式适配器 + 连接验证 | 真实凭证环境验收（含 ICL 复刻音色） |
 | TTS 配置模块 | **[已实现]** 顶栏齿轮 + 528×288 模态 + 三选一 + 关闭即保存 + Keychain + 验证连接 + 缺失阻断 | VoiceProfile 云端音色（P1）接入后的端到端播放 |
 | 播放进度展示 | **[已实现]** 当前节进度、ETA 与 seek 预览 | 收敛到稳定 sentence/chapter anchor 驱动 |
-| 进度持久化 | **[已实现]** 活跃 `ReaderViewModel` 已接入 fingerprint + segmentIndex RPC | EPUB 升级 schema v3，增加 chapterID/sentenceID |
+| 进度持久化 | **[已实现]** 活跃 `DocumentSessionController` 已接入 fingerprint + segmentIndex RPC | EPUB 升级 schema v3，增加 chapterID/sentenceID |
 | 进度拖动 | **[已实现]** 圆点专属热区、前后拖动、旧队列取消、暂停保持 | EPUB 复用同一交互并验证跨章节定位与缓存 |
 | 本地视觉 | **[已实现]** Ollama `minicpm-v4.6:q8_0`，提前两块预取 | 增加 macOS Vision OCR，持续满足事实准确率目标 |
 | 声音档案创建 | **[部分实现]** 可选择单个参考音频，后端已有分析/缓存组件 | 30–60 分钟素材质检、片段试听确认与云端音色 ID 管理 |
 
-重要现状：当前 SwiftUI 活跃链路由 `main.swift` 内的 `ReaderViewModel` 驱动；
-`Engine/SessionManager.swift` 是较早的兼容实现，不应被视为当前播放主链路。后续
-开发应将会话、定位和持久化能力收敛到单一会话协调器，避免两套状态源并存。
+重要现状：当前 SwiftUI 活跃链路由 `DocumentSessionController` 驱动，视图、播放
+运行态、seek 恢复态与云端音色流程已经拆入独立模块；`main.swift` 仅负责 App
+启动。`Engine/SessionManager.swift` 是较早的兼容实现，不应被视为当前播放主链路。
 
 ## 4. 系统上下文
 
@@ -681,37 +683,40 @@ schema，再匹配章节与句锚点。任何不一致都从书籍起点开始�
 
 ## 18. 目标模块边界与建议文件布局
 
-以下是目标结构，不表示这些文件已存在：
+当前 Swift 活跃模块与 EPUB 目标扩展布局如下；标注“待新增”的文件尚不存在：
 
 ```text
 Sources/ReaderApp/
-  App/
-    ReaderViewModel.swift
-    ReaderSessionCoordinator.swift
+  main.swift
+  DocumentSessionController.swift
+  PlaybackCoordinator.swift
+  SeekCoordinator.swift
+  CloudVoiceCoordinator.swift
+  ReaderView.swift
+  Theme.swift
   Settings/
     TTSSettingsView.swift
     TTSSettingsViewModel.swift
     TTSSettingsStore.swift
     KeychainCredentialStore.swift
   Models/
-    ParsedDocument.swift
-    EpubMetadata.swift
-    ChapterAnchor.swift
+    ParsedDocument.swift      # 待新增
+    EpubMetadata.swift        # 待新增
+    ChapterAnchor.swift       # 待新增
     TTSEngineConfig.swift
-    ReaderSession.swift
-    SentenceAnchor.swift
-  Playback/
+    ReaderSession.swift       # 待新增
+    SentenceAnchor.swift      # 待新增
+  Engine/
     PlaybackEngine.swift
-    SeekCoordinator.swift
-    AudioCache.swift
-    ProgressStore.swift
+    AudioBuffer.swift
+    SessionManager.swift       # 旧兼容实现，非活跃状态源
   Bridge/
     PythonRPCClient.swift
 backend/
   parser/
-    epub_parser.py
-    epub_xhtml.py
-    epub_security.py
+    epub_parser.py            # 待新增
+    epub_xhtml.py             # 待新增
+    epub_security.py          # 待新增
   tts/
     engine_base.py
     registry.py
@@ -725,9 +730,10 @@ backend/
     cloud_enroll.py        # 声音素材 → 云端 Voice ID（voice_enroll 管线）
 ```
 
-迁移原则：先建立新领域模型与测试，再从当前 `main.swift` 抽离协调逻辑；在活跃
-`ReaderViewModel` 完成迁移前，不删除旧路径。最终只保留一个会话状态源，并处理
-或移除旧 `SessionManager` 的兼容职责。
+主链路拆分已完成：`DocumentSessionController` 是唯一可观察会话状态源，三个
+Coordinator 分别封装播放运行态、seek 恢复态与云端音色副作用。后续 EPUB 改造
+先建立新领域模型与测试，再接入此单一状态源；同时评估移除旧 `SessionManager`
+兼容职责，避免恢复为两套并行会话状态。
 
 ## 19. 实施顺序
 

@@ -1,18 +1,33 @@
 # Reader App — 完整交接文档
 
-> 文档版本：v2.1.0
+> 文档版本：v2.2.0
 > 首次生成：2026-08-01
-> 更新时间：2026-08-02 16:00:37 CST（UTC+08:00）
-> 产品版本基线：`0.1.0-alpha.17` 工作树
-> Git 实现基线：`0be422a`（`fix: stabilize long-form Qwen3 TTS playback`）
-> Git 状态：`main` 存在未提交实现与文档变更；接手时必须重新运行 `git status --short --branch`
+> 更新时间：2026-08-02 17:34:04 CST（UTC+08:00）
+> 产品版本基线：`0.1.0-alpha.18`
+> Git 实现基线：`70bd7fd`（`agent/publish-reader-app`）
+> Git 状态：通过安全分支 PR 合并；本地 `main` 不直接推送或改写
 
 ## 0. 2026-08-02 当前实际状态（以此节优先）
 
 本文件 1–10 节保留早期骨架阶段的历史交接信息，其中部分文件数量、环境路径、
 阶段命名和验证结论已过时，不得作为当前实现依据。当前实现基线为
-`0.1.0-alpha.17` 工作树 / Git HEAD `0be422a`；最新需求以根目录 `PLAN.md` 为准，
+`0.1.0-alpha.18` / Git `70bd7fd`；最新需求以根目录 `PLAN.md` 为准，
 目标技术边界以 `TECHNICAL_ARCHITECTURE.md` 为准。
+
+### Swift 主链路模块拆分（v2.2.0，2026-08-02 已编码）
+
+- `main.swift` 已从 2,199 行缩减为仅负责 `AppDelegate`、窗口创建与 App 启动。
+- 活跃主链路由五个命名模块组成：`DocumentSessionController`（单一可观察状态源）、
+  `PlaybackCoordinator`（播放引擎、RPC、生成队列、run/session 取消边界）、
+  `SeekCoordinator`（拖动映射、暂停起始状态、一次性断点恢复）、
+  `CloudVoiceCoordinator`（云端音色生成与 VoiceProfile 写入）、`ReaderView`
+  （V9 SwiftUI 结构与交互）。旧名 `ReaderViewModel` 不再存在。
+- 配置设计中间稿 `TTS_MODEL_SETTINGS_UI_v1.0.0`、`v1.1.0` 已删除；只保留
+  `READER_MAIN_V9_CLOUD_VOICE_UI`、`READING_PROGRESS_SEEK_UI` 与
+  `TTS_MODEL_SETTINGS_OVERLAY` 三张终稿。
+- 验证：118/118 Python 单测、Swift Debug/Release 构建、661MB 自包含包严格签名、
+  包内 Python 导入与包内后端 `status` RPC 通过。因当前偏好选中阿里云引擎，完整
+  App 启动会读取 Keychain；按“跳过需人工授权 Keychain 用例”约束未触发该项。
 
 ### EPUB 提交与播放规划（v2.1.0，2026-08-02，文档已更新 / 未编码）
 
@@ -20,7 +35,7 @@
   顺序转换为现有 `ContentBlock`，接入同一 TTS、暂停/恢复、上一节/下一节、
   进度拖动、关闭和断点续读链路；不改变 V9 主界面结构。
 - **当前真实状态**：尚未支持。Swift `NSOpenPanel.allowedContentTypes`、
-  `ReaderViewModel.loadDocument` 和 Python `ALLOWED_DOC_EXTENSIONS` 都只接受
+  `DocumentSessionController.loadDocument` 和 Python `ALLOWED_DOC_EXTENSIONS` 都只接受
   TXT/Markdown/PDF；后端没有 `epub_parser.py`。选择 `.epub` 必须继续显示
   “暂不支持该文档格式”，不能宣称已交付。
 - **目标解析边界**：验证 ZIP/mimetype/container/OPF；spine 决定阅读顺序，
@@ -30,7 +45,7 @@
   固定版式、Media Overlays 和损坏/空容器显式拒绝，不回退 TXT 或尝试绕过保护。
 - **内嵌图片**：信息型图片按需安全解压到内容寻址缓存并进入本地视觉；封面、
   装饰图与重复 Logo 跳过，原 EPUB 和原图不得上传到云端 TTS。
-- **目标文件**：`Sources/ReaderApp/main.swift`、
+- **目标文件**：`Sources/ReaderApp/DocumentSessionController.swift`、
   `Sources/ReaderApp/Bridge/PythonRPCClient.swift`、新增
   `Sources/ReaderApp/Models/ParsedDocument.swift`、`EpubMetadata.swift`、
   `ChapterAnchor.swift`，以及新增 `backend/parser/epub_parser.py`、
@@ -698,6 +713,11 @@ reader-app/
   Sources/
     ReaderApp/
       main.swift
+      DocumentSessionController.swift
+      PlaybackCoordinator.swift
+      SeekCoordinator.swift
+      CloudVoiceCoordinator.swift
+      ReaderView.swift
       Theme.swift
       Bridge/
       Engine/
@@ -721,6 +741,7 @@ reader-app/
   README.md
   PLAN.md
   TECHNICAL_ARCHITECTURE.md
+  READER_MAIN_V9_CLOUD_VOICE_UI_v1.0.0_20260802-124853.png
   TTS_MODEL_SETTINGS_OVERLAY_v1.2.0_20260802-095728.png
   READING_PROGRESS_SEEK_UI_v1.0.0_20260802-095504.png
   HANDOFF.md
@@ -737,3 +758,4 @@ reader-app/
 | 2026-08-02 09:49:20 CST | `HANDOFF v2.0.0` | 对齐最新 PRD；新增技术架构 v1.0.0 与 TTS 配置 UI v1.0.0；明确本轮未编码及下一轮 P0 |
 | 2026-08-02 09:58:52 CST | `HANDOFF v2.0.1` | 配置覆层 UI v1.2.0 改为独立组件；新增进度拖动 UI v1.0.0；技术架构更新为 v1.0.1 |
 | 2026-08-02 16:00:37 CST | `HANDOFF v2.1.0` | 新增 EPUB 2/3 提交与播放规划、技术架构 v1.3.0、工程量与安全/验收边界；仅文档，未编码 |
+| 2026-08-02 17:34:04 CST | `HANDOFF v2.2.0` | Swift 主链路拆为五个命名模块；删除两张配置中间稿；同步技术架构 v1.4.0 与 alpha.18 验证证据 |

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.18] - 2026-08-02
+
+- 将原 2,199 行 Swift 入口拆成明确职责模块：`DocumentSessionController` 作为
+  单一可观察会话状态源，`PlaybackCoordinator` 管理播放资源与取消令牌，
+  `SeekCoordinator` 管理定位计算和一次性断点恢复，`CloudVoiceCoordinator`
+  负责云端音色生成，`ReaderView` 独立承载 V9 界面；`main.swift` 仅保留 App 启动。
+- 保持现有播放、拖动、云端音色与 V9 视觉行为不变，并新增模块边界契约测试；
+  全量 118 项单测、Swift Debug/Release 构建、自包含 App 签名和包内后端 RPC 通过。
+- 删除已被配置覆层终稿取代的 TTS 设置 `v1.0.0`、`v1.1.0` 中间设计图；保留
+  主界面、进度拖动和 TTS 配置覆层三张终稿。
+
 ## [0.1.0-alpha.17] - 2026-08-02
 
 - P0-B 可拖动进度条：
