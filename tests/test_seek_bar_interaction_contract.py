@@ -7,7 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 THEME_SOURCE = ROOT / "Sources" / "ReaderApp" / "Theme.swift"
 RPC_SOURCE = ROOT / "Sources" / "ReaderApp" / "Bridge" / "PythonRPCClient.swift"
-MAIN_SOURCE = ROOT / "Sources" / "ReaderApp" / "main.swift"
+PLAYBACK_COORDINATOR_SOURCE = (
+    ROOT / "Sources" / "ReaderApp" / "PlaybackCoordinator.swift"
+)
 
 
 class SeekBarInteractionContractTests(unittest.TestCase):
@@ -43,10 +45,12 @@ class SeekBarInteractionContractTests(unittest.TestCase):
         self.assertNotIn("ioLock.lock()", cancel_body)
         self.assertIn("takeActiveSocket()", cancel_body)
 
-        main_source = MAIN_SOURCE.read_text(encoding="utf-8")
-        run_start = main_source.index("private func cancelActiveRun()")
-        run_end = main_source.index("\n    /// 结束当前播放会话", run_start)
-        run_body = main_source[run_start:run_end]
+        playback_source = PLAYBACK_COORDINATOR_SOURCE.read_text(encoding="utf-8")
+        run_start = playback_source.index("func cancelActiveRun()")
+        run_end = playback_source.index(
+            "\n    /// Releases the backend engine lock", run_start
+        )
+        run_body = playback_source[run_start:run_end]
         self.assertLess(
             run_body.index("rpcClient.cancelActiveRequest()"),
             run_body.index("endActiveSession()"),

@@ -3,7 +3,7 @@ import unittest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-READER_VIEW_SOURCE = PROJECT_ROOT / "Sources" / "ReaderApp" / "main.swift"
+READER_VIEW_SOURCE = PROJECT_ROOT / "Sources" / "ReaderApp" / "ReaderView.swift"
 
 
 class ReaderUIVisualContractTests(unittest.TestCase):
