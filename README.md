@@ -26,8 +26,6 @@ Reader App 是一款面向 macOS 的本地优先长文克隆语音朗读器。�
 
 ![Reader App V9 主界面设计终稿](./READER_MAIN_V9_CLOUD_VOICE_UI_v1.0.0_20260802-124853.png)
 
-<p align="center"><sub>V9 主界面设计终稿。当前 SwiftUI 实现已按这一视觉系统完成验收；图片不是运行截图。</sub></p>
-
 ## 核心体验
 
 - **文档和网页都能听**：支持 TXT、Markdown、原生文本 PDF 与公开网页；Chrome
@@ -70,9 +68,6 @@ Reader App 将一次阅读锁定为不可变内容快照。拖动过程中只更
 不会反复生成语音；松开后才会取消旧生成任务、清空旧音频队列、保存新位置，并从
 目标朗读节重新开始。暂停状态下拖动会保持暂停。
 
-![Reader App 进度拖动交互设计终稿](./READING_PROGRESS_SEEK_UI_v1.0.0_20260802-095504.png)
-
-<p align="center"><sub>进度拖动交互设计终稿；当前实现采用朗读节索引，稳定句级锚点仍在路线图中。</sub></p>
 
 ## 隐私与可信边界
 
