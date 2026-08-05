@@ -24,7 +24,7 @@ Reader App 是一款面向 macOS 的本地优先长文克隆语音朗读器。�
 
 ## 产品预览
 
-![Reader App V9 主界面设计终稿](./READER_MAIN_V9_CLOUD_VOICE_UI_v1.0.0_20260802-124853.png)
+![Reader App V9 主界面实际运行截图](./READER_MAIN_V9_RUNTIME_20260805.png)
 
 ## 核心体验
 
