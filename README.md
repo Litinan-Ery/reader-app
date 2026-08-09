@@ -3,6 +3,7 @@
 > 让长文从“看”变成“听”。
 
 [![Status](https://img.shields.io/badge/status-0.1.0--alpha.18-e0af68)](./CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 ![macOS](https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-MLX-7aa2f7)
 ![Swift](https://img.shields.io/badge/Swift-5.9-f05138?logo=swift&logoColor=white)
@@ -212,8 +213,8 @@ swift build
 
 ## 许可证与第三方组件
 
-仓库目前尚未添加项目级 `LICENSE`。公开可见的源代码不自动授予复制、修改或分发
-许可；在许可证补充前请勿将本项目视为已采用开源许可证。
+本项目的原创源代码和文档采用 [MIT License](./LICENSE)。第三方组件、模型、字体、
+图标与其他资源仍受其各自许可证和使用条款约束，不因本项目采用 MIT 而改变。
 
 网页正文提取使用 Mozilla Readability，第三方许可与声明见
 [Resources/Web/LICENSE.md](./Resources/Web/LICENSE.md) 与
